@@ -104,6 +104,23 @@ extract = "all"
 files = ["real_esrgan_x4plus-onnx-float/real_esrgan_x4plus.onnx", "real_esrgan_x4plus-onnx-float/real_esrgan_x4plus.data"]
 requires = ["onnxruntime"]
 
+# Reading text on pictures (OCR, and PDF to Word for PDFs with no real text): Tesseract
+# (Apache-2.0) with the tessdata_fast model of each language of the app. There is no
+# official Windows archive, only an installer, so MQKit's copy is the source: made by
+# scripts/package-tesseract.py (the same bytes every time). The licences of the libraries
+# inside are in its THIRD-PARTY.txt; the source of the copyleft ones (JBIG-KIT, GNU
+# libiconv) is published next to it, in the same release.
+[tesseract]
+mirror = false
+version = "5.4.0.20240606-fast"
+url = "https://github.com/MQKit/engines/releases/download/tesseract-5.4.0.20240606-fast/tesseract-5.4.0.20240606-fast-win64.zip"
+size = 54996941
+sha256 = "9c46ff46822da7426348cff268a86b984695a95630bbb25f911401bcd6b5df4d"
+license = "Apache-2.0 (Tesseract and its models); its libraries' licences in THIRD-PARTY.txt"
+source = "https://github.com/tesseract-ocr/tesseract"
+extract = "all"
+files = ["tesseract.exe", "libtesseract-5.dll", "tessdata/eng.traineddata"]
+
 # Erase objects from photos: LaMa, big-lama (Apache-2.0), as exported to ONNX by Carve.
 [lama]
 version = "big-lama-fp32"

@@ -16,7 +16,8 @@ here = os.path.dirname(os.path.abspath(__file__))
 app = os.path.dirname(os.path.dirname(here))
 site = os.path.join(os.path.dirname(app), "website", "public", "tour")
 work = os.path.join(app, "testdata", "out", "tour")
-files_dir = os.path.join(work, "files")
+# Shown on the result screens ("Saved in ..."): a plain folder, not the repository's.
+files_dir = os.environ.get("TOUR_FILES") or os.path.join(os.environ.get("PUBLIC", r"C:\Users\Public"), "Documents", "Work")
 dev = os.path.join(app, "testdata", "out", "dev")
 VOICES = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices\\Tokens\\MSTTS_V110_enUS_"
 
@@ -83,8 +84,12 @@ def voice_lines(lines, voice):
 
 
 def prepare():
+    # Only ever a folder the tour made (the marker), never someone's own files.
+    if os.path.isdir(files_dir) and not os.path.exists(os.path.join(files_dir, ".tour")):
+        raise SystemExit(f"{files_dir} exists and isn't the tour's: set TOUR_FILES to another folder")
     shutil.rmtree(files_dir, ignore_errors=True)
     os.makedirs(files_dir)
+    open(os.path.join(files_dir, ".tour"), "w").close()
     src = os.path.join(app, "testdata", "in")
     copies = {
         "pdf": [("poze.pdf", "Q3 report.pdf"), (os.path.join("documente ăîșț", "contract închiriere.pdf"), "lease 2026.pdf")],
@@ -140,6 +145,13 @@ def encode(theme, raw, start, result, voices):
     # stays on screen in their place, and the timing doesn't move.
     bad = frames.torn(raw)
     print(theme, "torn frames left out:", len(bad))
+    # The theme switch repaints the window over a few frames: only the before and after stay.
+    at_ms = {m["scene"]: m["at"] - start for m in result["marks"]}
+    half = frames.redraws(raw, int(at_ms["dark"] * 0.03), int(at_ms["outro"] * 0.03))
+    print(theme, "half-painted frames left out:", half)
+    drawn = frames.half_painted(raw)
+    print(theme, "half-drawn screens left out:", drawn)
+    bad = sorted(set(bad) | set(half) | set(drawn))
     keep = "select='not(" + "+".join(f"eq(n\\,{i})" for i in bad) + ")'," if bad else ""
     video = (f"[0:v]{keep}fps=30,trim=start={cut:.3f}:duration={length:.3f},setpts=PTS-STARTPTS,"
              "crop=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[vid]")

@@ -10,6 +10,7 @@ mod paths;
 mod registry;
 mod shell;
 mod state;
+mod support;
 mod update;
 mod winutil;
 mod worker;
@@ -567,7 +568,25 @@ fn percent_decode(s: &str) -> String {
 /// No file names from the user's folder (see applog::redact), no settings beyond these.
 #[tauri::command]
 async fn diagnostics() -> String {
-    tauri::async_runtime::spawn_blocking(|| {
+    tauri::async_runtime::spawn_blocking(diagnostics_text).await.unwrap_or_default()
+}
+
+/// "Export logs": the details and the logs in a ZIP where the user chose, names hidden.
+#[tauri::command]
+async fn export_logs(path: PathBuf) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || support::export_logs(&diagnostics_text(), &path).map(|p| p.to_string_lossy().into_owned()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Where the Save dialog for the logs starts.
+#[tauri::command]
+fn logs_suggested_path() -> String {
+    support::suggested_path().to_string_lossy().into_owned()
+}
+
+fn diagnostics_text() -> String {
+    {
         let engines: Vec<String> = json!(engines::list())
             .as_array()
             .cloned()
@@ -587,9 +606,7 @@ async fn diagnostics() -> String {
             engines.join("\n  "),
             applog::redact(&applog::tail(60)),
         )
-    })
-    .await
-    .unwrap_or_default()
+    }
 }
 
 #[tauri::command]
@@ -712,6 +729,8 @@ pub fn run() {
             save_text,
             save_recording,
             diagnostics,
+            export_logs,
+            logs_suggested_path,
             shell_ready,
             expand_paths,
             find_files,

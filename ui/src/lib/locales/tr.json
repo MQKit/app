@@ -226,7 +226,13 @@
   "typeTextName": "Metin",
   "engineWhat_kokoro": "metni bilgisayarınızda doğal seslerle okuyan ücretsiz bir yapay zekâ modeli",
   "engineWhat_lama": "fotoğraflardan nesne silen ücretsiz bir yapay zekâ modeli, bilgisayarınızda",
-  "engineWhat_spleeter": "sesi müzikten ayıran ücretsiz bir yapay zekâ modeli, bilgisayarınızda"
+  "engineWhat_spleeter": "sesi müzikten ayıran ücretsiz bir yapay zekâ modeli, bilgisayarınızda",
+  "exportLogs": "Günlükleri dışa aktar",
+  "exportLogsHint": "Desteğe göndermek için bir ZIP dosyası, örneğin e-postayla: ne olduğu ve neden, dosya adlarınız olmadan.",
+  "exportedLogs": "Kaydedildi: {name}. Mesajınıza ekleyin.",
+  "exportLogsFailed": "Günlükler kaydedilemedi: {error}",
+  "saveSupportDetails": "Destek için ayrıntıları kaydet",
+  "engineWhat_tesseract": "resimlerdeki ve taramalardaki metni 12 dilde okuyan ücretsiz bir program, bilgisayarınızda"
  },
  "text": {
   "No file chosen": "Dosya seçilmedi",
@@ -1563,7 +1569,11 @@
   "Light": "Hafif",
   "Even, clear volume": "Dengeli, net ses seviyesi",
   "Quiet and loud speech become equally easy to hear.": "Alçak ve yüksek konuşma eşit derecede duyulur.",
-  "Cut the silence at the start and end": "Baştaki ve sondaki sessizliği kes"
+  "Cut the silence at the start and end": "Baştaki ve sondaki sessizliği kes",
+  "reading the text": "metin okunuyor",
+  "A PDF has no real text (it's scanned, or its letters are drawn). The app reads the text on the pages first, then makes the Word document. Check names and numbers. If a language's own letters come out wrong, add the document's language in Windows: Settings › Time & language › Language, with “Optical character recognition”.": "Bir PDF'de gerçek metin yok (taranmış ya da harfleri çizilmiş). Uygulama önce sayfalardaki metni okur, sonra Word belgesini oluşturur. Adları ve sayıları kontrol edin. Dile özgü harfler yanlış çıkarsa belgenin dilini Windows'a ekleyin: Ayarlar › Saat ve dil › Dil ve bölge, “Optik karakter tanıma” ile.",
+  "The text on the pages couldn't be read, so they come out as pictures. Check that Windows has a language with “Optical character recognition”.": "Sayfalardaki metin okunamadı, bu yüzden resim olarak çıkıyorlar. Windows'ta “Optik karakter tanıma” özelliği olan bir dil olup olmadığını kontrol edin.",
+  "The document seems to be in {language}, but Windows can't read that language yet, so its own letters may come out wrong. Add it in Settings › Time & language › Language, with “Optical character recognition”, then convert again.": "Belge {language} dilinde görünüyor, ancak Windows bu dili henüz okuyamıyor; bu yüzden dile özgü harfler yanlış çıkabilir. Dili Ayarlar › Saat ve dil › Dil ve bölge bölümünden “Optik karakter tanıma” ile ekleyin, sonra yeniden dönüştürün."
  },
  "keywords": {
   "ai-upscale": [

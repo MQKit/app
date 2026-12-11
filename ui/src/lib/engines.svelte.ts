@@ -19,6 +19,7 @@ export const ENGINE_NAMES: Record<string, string> = {
   "kokoro-voices": "Kokoro (voices)",
   lama: "LaMa",
   spleeter: "Spleeter",
+  tesseract: "Tesseract",
 };
 
 /** Download state per engine, shared by every screen. `installed` stays true after a

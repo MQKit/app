@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { saveLogs } from "../lib/support";
   import { toolNumber } from "../lib/numbers";
   import { onMount, untrack } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
@@ -45,6 +46,16 @@
   let cancelling = $state(false);
   let summary = $state<any>(null);
   let jobError = $state<any>(null);
+  // "Save details for support" after a failure: the logs ZIP, shown in its folder.
+  let supportMsg = $state("");
+  async function saveSupport() {
+    try {
+      const name = await saveLogs();
+      if (name) supportMsg = t("exportedLogs", { name });
+    } catch (err) {
+      supportMsg = t("exportLogsFailed", { error: String(err) });
+    }
+  }
   let combinedResults = $state<any[]>([]);
   const passwords: Record<string, string> = {};
 
@@ -526,6 +537,7 @@
 
   function resetRun(clear = false) {
     phase = "edit";
+    supportMsg = "";
     summary = null;
     jobError = null;
     combinedResults = [];
@@ -708,6 +720,12 @@
               <button onclick={retrySuggested}><i class="ti ti-refresh"></i> {t("retryWith")}</button>
             {/if}
           </div>
+          {#if jobError || summary?.failed}
+            <p class="support">
+              <button class="link small" onclick={saveSupport}><i class="ti ti-file-zip"></i> {t("saveSupportDetails")}</button>
+              {#if supportMsg}<span class="muted small" role="status">{supportMsg}</span>{/if}
+            </p>
+          {/if}
           <div class="actions">
             <button class="ghost" onclick={() => resetRun()}><i class="ti ti-adjustments"></i> {t("again")}</button>
             <button class="ghost" onclick={() => resetRun(true)}><i class="ti ti-files"></i> {t("newFiles")}</button>
@@ -1183,5 +1201,15 @@
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+  .support {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 4px 10px;
+    margin: 6px 0 0;
+    max-width: 420px;
+    text-align: center;
   }
 </style>

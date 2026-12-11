@@ -2,7 +2,7 @@
 //! Word document, scaled into Word's page limits. For presentations and designs
 //! (huge pages, vector backgrounds, little text) that Word's own PDF reflow and
 //! pdf2docx take apart. Also the analysis entry of `pdf-to-word`: page sizes and
-//! whether the PDF looks like a design (`designLike`).
+//! whether the PDF looks like a design (`designLike`) or has no real text (`noText`).
 
 use super::{file_size, Analysis, Ctx, Plugin};
 use crate::common::{img, pdf};
@@ -95,6 +95,11 @@ impl Plugin for PdfToWordExact {
                 props.insert("oversizePages".into(), json!(oversize));
                 props.insert("backgroundPages".into(), json!(backgrounds));
                 props.insert("designLike".into(), json!(design));
+                // No real text on the pages looked at: scanned, or letters drawn as shapes
+                // (some "print to PDF"s). Word would give pictures; the text is read first.
+                let looked: Vec<_> = pages.values().take(8).copied().collect();
+                let no_text = !looked.is_empty() && looked.iter().all(|id| !super::ocr::has_text(&doc, *id));
+                props.insert("noText".into(), json!(no_text));
             }
         }
         Analysis { status, props, warnings: vec![], code }

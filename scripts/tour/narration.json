@@ -1,5 +1,5 @@
 [
-  { "scene": "intro", "text": "This is MQKit: 44 tools for your files, in one free app for Windows.", "say": "This is M Q Kit: forty-four tools for your files, in one free app for Windows." },
+  { "scene": "intro", "text": "This is MQKit: 53 tools for your files, in one free app for Windows.", "say": "This is M Q Kit: fifty-three tools for your files, in one free app for Windows." },
   { "scene": "private", "text": "Everything happens on your own computer. Your files are never uploaded." },
   { "scene": "search", "text": "Type what you want to do, in your own words, or a tool's number." },
   { "scene": "drop", "text": "Or just drop your files in, and MQKit shows the tools that fit them.", "say": "Or just drop your files in, and M Q Kit shows the tools that fit them." },

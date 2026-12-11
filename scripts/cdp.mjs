@@ -6,7 +6,7 @@
 import { writeFileSync } from "node:fs";
 
 const [cmd, arg] = process.argv.slice(2);
-const targets = await (await fetch("http://127.0.0.1:9333/json")).json();
+const targets = await (await fetch(`http://127.0.0.1:${process.env.CDP_PORT ?? 9333}/json`)).json();
 const page = targets.find((t) => t.type === "page");
 const ws = new WebSocket(page.webSocketDebuggerUrl);
 let id = 0;

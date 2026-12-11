@@ -13,6 +13,7 @@ pub mod onnx;
 pub mod pdf;
 pub mod proc;
 pub mod rtf;
+pub mod tesseract;
 pub mod text;
 pub mod preview;
 pub mod winrt;

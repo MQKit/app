@@ -221,7 +221,13 @@
   "typeTextName": "テキスト",
   "engineWhat_kokoro": "PC 上で自然な声でテキストを読み上げる無料の AI モデル",
   "engineWhat_lama": "写真から物を消す無料のAIモデル（お使いのPCで動作）",
-  "engineWhat_spleeter": "声と音楽を分ける無料のAIモデル（お使いのPCで動作）"
+  "engineWhat_spleeter": "声と音楽を分ける無料のAIモデル（お使いのPCで動作）",
+  "exportLogs": "ログをエクスポート",
+  "exportLogsHint": "サポートに送る ZIP ファイル（メール添付など）。何が起きたか、その理由を含みますが、ファイル名は含みません。",
+  "exportedLogs": "保存しました: {name}。メッセージに添付してください。",
+  "exportLogsFailed": "ログを保存できませんでした: {error}",
+  "saveSupportDetails": "サポート用に詳細を保存",
+  "engineWhat_tesseract": "画像やスキャンの文字を読み取る無料のプログラム（12 言語、PC 上で動作）"
  },
  "text": {
   "No file chosen": "ファイルが選択されていません",
@@ -1558,7 +1564,11 @@
   "Light": "弱",
   "Even, clear volume": "均一で聞きやすい音量",
   "Quiet and loud speech become equally easy to hear.": "小さい声も大きい声も同じように聞き取りやすくなります。",
-  "Cut the silence at the start and end": "最初と最後の無音を削除"
+  "Cut the silence at the start and end": "最初と最後の無音を削除",
+  "reading the text": "テキストを読み取り中",
+  "A PDF has no real text (it's scanned, or its letters are drawn). The app reads the text on the pages first, then makes the Word document. Check names and numbers. If a language's own letters come out wrong, add the document's language in Windows: Settings › Time & language › Language, with “Optical character recognition”.": "テキストを含まない PDF があります（スキャンされたものか、文字が図形として描かれています）。アプリはまずページの文字を読み取り、それから Word 文書を作成します。名前や数字を確認してください。その言語固有の文字が正しく出ない場合は、Windows に文書の言語を追加してください：[設定] › [時刻と言語] › [言語と地域]、「光学式文字認識」付き。",
+  "The text on the pages couldn't be read, so they come out as pictures. Check that Windows has a language with “Optical character recognition”.": "ページの文字を読み取れなかったため、画像として出力されます。Windows に「光学式文字認識」付きの言語があるか確認してください。",
+  "The document seems to be in {language}, but Windows can't read that language yet, so its own letters may come out wrong. Add it in Settings › Time & language › Language, with “Optical character recognition”, then convert again.": "文書は {language} のようですが、Windows はまだこの言語を読み取れないため、固有の文字が正しく出ないことがあります。[設定] › [時刻と言語] › [言語と地域] で「光学式文字認識」付きで追加してから、もう一度変換してください。"
  },
  "keywords": {
   "ai-upscale": [

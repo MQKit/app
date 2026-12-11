@@ -162,10 +162,25 @@ fn run(job_id: &str, tool: &registry::Tool, job: &StartJob, ctl: &Control, ev: &
             engines.insert(e.clone(), json!({ "path": d, "version": "" }));
         }
     }
+    // Files a step must prepare first (a PDF with no real text read by OCR before Word
+    // reflows it): the run gets the prepared copy, names still come from the original.
+    let prepared = prepare(tool, job, &jdir, ctl, &send, (threads, memory_mb, idle), &engines);
+    if ctl.cancel.load(Ordering::Relaxed) {
+        paths::remove_tree(&jdir);
+        if let Some(parent) = jdir.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+        let summary = json!({ "ok": 0, "skipped": job.files.len(), "failed": 0 });
+        send(json!({ "type": "done", "summary": summary, "cancelled": true, "error": null }));
+        return summary;
+    }
     let files: Vec<Value> = job
         .files
         .iter()
-        .map(|f| json!({ "id": f.id, "path": f.path, "safePath": f.path, "analysis": f.analysis, "item": f.item, "base": f.base }))
+        .map(|f| {
+            let path = prepared.get(&f.id).unwrap_or(&f.path);
+            json!({ "id": f.id, "path": path, "safePath": path, "analysis": f.analysis, "item": f.item, "base": f.base })
+        })
         .collect();
     let req = json!({
         "cmd": "run", "protocol": contract::PROTOCOL, "jobId": job_id, "locale": job.locale,
@@ -181,8 +196,12 @@ fn run(job_id: &str, tool: &registry::Tool, job: &StartJob, ctl: &Control, ev: &
     let mut error: Option<Value> = None;
     let mut cancelled = false;
 
+    applog!("job {} via {}: {} file(s), {}", tool.id, launch.id, job.files.len(), options_line(tool, &job.options));
     match worker::spawn(tool, &launch, "run", Some(&work), memory_mb) {
-        Err(e) => error = Some(json!({ "code": "engine_missing", "details": { "message": e.to_string() } })),
+        Err(e) => {
+            applog!("job {} via {}: can't start: {e}", tool.id, launch.id);
+            error = Some(json!({ "code": "engine_missing", "details": { "message": e.to_string() } }))
+        }
         Ok((mut proc, stdout)) => {
             proc.send(&req);
             let (tx, rx) = mpsc::channel::<Value>();
@@ -234,7 +253,18 @@ fn run(job_id: &str, tool: &registry::Tool, job: &StartJob, ctl: &Control, ev: &
                                 started.insert(file.clone());
                                 send(m);
                             }
-                            "progress" | "warning" | "partial" => send(m),
+                            "progress" if prepared.contains_key(&file) => {
+                                // The second half of the file's bar: the first was the preparing.
+                                let mut m = m;
+                                let f = m["fraction"].as_f64().unwrap_or(0.0);
+                                m["fraction"] = json!(PREPARE_SHARE + (1.0 - PREPARE_SHARE) * f);
+                                send(m);
+                            }
+                            "warning" => {
+                                applog!("job {} via {} {}: warning {} {}", tool.id, launch.id, describe(job, &file), m["code"], m["details"]);
+                                send(m)
+                            }
+                            "progress" | "partial" => send(m),
                             "childProcess" => {
                                 if let Some(p) = m["pid"].as_u64() {
                                     office_pids.push(p as u32);
@@ -267,11 +297,20 @@ fn run(job_id: &str, tool: &registry::Tool, job: &StartJob, ctl: &Control, ev: &
                                             send(json!({ "type": "fileDone", "file": file, "status": "ok", "results": results, "resolved": m["resolved"] }));
                                         }
                                         Err(code) => {
+                                            applog!("job {} via {} {}: failed placing the result: {code}", tool.id, launch.id, describe(job, &file));
                                             counts.2 += 1;
                                             send(json!({ "type": "fileDone", "file": file, "status": "failed", "code": code }));
                                         }
                                     }
                                 } else {
+                                    applog!(
+                                        "job {} via {} {}: {status} {} {}",
+                                        tool.id,
+                                        launch.id,
+                                        describe(job, &file),
+                                        m["code"].as_str().unwrap_or(""),
+                                        m["details"]
+                                    );
                                     if status == "skipped" {
                                         counts.1 += 1;
                                     } else {
@@ -288,6 +327,7 @@ fn run(job_id: &str, tool: &registry::Tool, job: &StartJob, ctl: &Control, ev: &
                                 break;
                             }
                             "error" => {
+                                applog!("job {} via {}: error {} {}", tool.id, launch.id, m["code"], m["details"]);
                                 error = Some(json!({ "code": m["code"], "details": m["details"] }));
                             }
                             _ => {}
@@ -295,6 +335,7 @@ fn run(job_id: &str, tool: &registry::Tool, job: &StartJob, ctl: &Control, ev: &
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if last.elapsed() > Duration::from_secs(idle) {
+                            applog!("job {} via {}: no answer for {idle} s, stopped", tool.id, launch.id);
                             proc.kill();
                             crate::winutil::kill_office(&office_pids);
                             error = Some(json!({ "code": "timeout" }));
@@ -307,6 +348,7 @@ fn run(job_id: &str, tool: &registry::Tool, job: &StartJob, ctl: &Control, ev: &
             // Crash: a file that started but never finished.
             if !got_done && error.is_none() && !cancelled {
                 for f in started.difference(&finished) {
+                    applog!("job {} via {} {}: the worker stopped (crash)", tool.id, launch.id, describe(job, f));
                     counts.2 += 1;
                     send(json!({ "type": "fileDone", "file": f, "status": "failed", "code": "engine_crashed" }));
                 }
@@ -336,6 +378,185 @@ fn run(job_id: &str, tool: &registry::Tool, job: &StartJob, ctl: &Control, ev: &
     let summary = json!({ "ok": counts.0, "skipped": counts.1, "failed": counts.2, "inputBytes": in_total, "outputBytes": out_total });
     send(json!({ "type": "done", "summary": summary, "cancelled": cancelled, "error": error }));
     summary
+}
+
+/// A file for the log, never by name: "f2 .pdf 284 KB 2 pages".
+fn describe(job: &StartJob, id: &str) -> String {
+    let Some(f) = job.files.iter().find(|f| f.id == id) else { return id.to_string() };
+    let ext = f.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let kb = std::fs::metadata(&f.path).map(|m| m.len().div_ceil(1024)).unwrap_or(0);
+    let pages = f.analysis.get("pageCount").and_then(Value::as_u64).map(|n| format!(" {n} pages")).unwrap_or_default();
+    format!("{} .{ext} {kb} KB{pages}", f.id)
+}
+
+/// The job's options for the log: only choices from a list, switches and numbers, never
+/// text the user typed (a watermark, a QR code's text) or a path.
+fn options_line(tool: &registry::Tool, options: &Map<String, Value>) -> String {
+    let kinds: HashMap<&str, &str> = tool.manifest["fields"]
+        .as_array()
+        .map(|f| f.iter().filter_map(|x| Some((x["key"].as_str()?, x["type"].as_str()?))).collect())
+        .unwrap_or_default();
+    let mut parts: Vec<String> = options
+        .iter()
+        .filter(|(k, v)| matches!(kinds.get(k.as_str()), Some(&"select") | Some(&"toggle") | Some(&"range")) && !v.is_object() && !v.is_array())
+        .map(|(k, v)| format!("{k}={}", v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())))
+        .collect();
+    parts.sort();
+    parts.join(" ")
+}
+
+/// How much of a prepared file's progress bar the preparing takes.
+const PREPARE_SHARE: f64 = 0.5;
+
+/// Runs the manifest's `prepare` steps (an extension of the contract): each step is a
+/// worker-core command run on the files its `when` holds for, with the step's own options.
+/// Returns the prepared copy of each file that got one. A file whose step failed keeps its
+/// original, with the step's warning; the run goes on. Progress shows as the first half of
+/// the file's bar, under the step's stage.
+fn prepare(
+    tool: &registry::Tool,
+    job: &StartJob,
+    jdir: &Path,
+    ctl: &Control,
+    send: &dyn Fn(Value),
+    (threads, memory_mb, idle): (u32, u64, u64),
+    engines: &Map<String, Value>,
+) -> HashMap<String, PathBuf> {
+    let mut done: HashMap<String, PathBuf> = HashMap::new();
+    let Some(steps) = tool.manifest["prepare"].as_array() else { return done };
+    let mut values = tool.defaults();
+    for (k, v) in &job.options {
+        values.insert(k.clone(), v.clone());
+    }
+    let env = match crate::env::props("") {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
+    for (n, step) in steps.iter().enumerate() {
+        let chosen: Vec<&JobFile> = job
+            .files
+            .iter()
+            .filter(|f| {
+                let one = [f.analysis.clone()];
+                contract::cond::eval(step.get("when"), &contract::cond::Ctx { values: &values, files: &one, env: &env })
+            })
+            .collect();
+        if chosen.is_empty() || ctl.cancel.load(Ordering::Relaxed) {
+            continue;
+        }
+        let worker_name = step["worker"].as_str().unwrap_or("worker-core");
+        let Some(command) = step["command"].as_str() else { continue };
+        let stage = step["stage"].as_str().unwrap_or("prepare").to_string();
+        let failed_code = step["failedWarning"].as_str().unwrap_or("prepare_failed").to_string();
+        let launch = registry::Launch {
+            id: format!("prepare-{n}"),
+            exe: paths::worker_exe(worker_name),
+            args: vec![command.to_string()],
+            env: vec![],
+            engines: vec![],
+        };
+        let dir = jdir.join(format!("prepare-{n}"));
+        let (work, out) = (dir.join("work"), dir.join("out"));
+        let _ = std::fs::create_dir_all(&work);
+        let _ = std::fs::create_dir_all(&out);
+        let files: Vec<Value> = chosen
+            .iter()
+            .map(|f| {
+                let path = done.get(&f.id).unwrap_or(&f.path);
+                json!({ "id": f.id, "path": path, "safePath": path, "analysis": f.analysis, "item": {}, "base": f.base })
+            })
+            .collect();
+        let req = json!({
+            "cmd": "run", "protocol": contract::PROTOCOL, "jobId": format!("prepare-{n}"), "locale": job.locale,
+            "files": files, "options": step.get("options").cloned().unwrap_or_else(|| json!({})), "resolved": { "engine": launch.id },
+            "workDir": work, "outDir": out, "engines": engines,
+            "limits": { "threads": threads, "memoryMb": memory_mb, "maxMegapixels": 250, "idleTimeoutSec": idle },
+            "secrets": { "files": job.passwords, "fields": {} }
+        });
+        let mut got: HashMap<String, PathBuf> = HashMap::new();
+        match worker::spawn(tool, &launch, "run", Some(&work), memory_mb) {
+            Err(e) => applog!("prepare {command}: {e}"),
+            Ok((mut proc, stdout)) => {
+                proc.send(&req);
+                let (tx, rx) = mpsc::channel::<Value>();
+                std::thread::spawn(move || {
+                    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                        if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                            if tx.send(v).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                });
+                let mut last = Instant::now();
+                loop {
+                    if ctl.cancel.load(Ordering::Relaxed) {
+                        proc.send(&json!({ "cmd": "cancel" }));
+                        std::thread::sleep(Duration::from_millis(300));
+                        break;
+                    }
+                    match rx.recv_timeout(Duration::from_millis(150)) {
+                        Ok(m) => {
+                            last = Instant::now();
+                            let file = m["file"].as_str().unwrap_or("").to_string();
+                            match m["type"].as_str().unwrap_or("") {
+                                "fileStart" => send(json!({ "type": "fileStart", "file": file })),
+                                "warning" => {
+                                    applog!("job {} prepare {command} {}: warning {} {}", tool.id, describe(job, &file), m["code"], m["details"]);
+                                    send(m)
+                                }
+                                "progress" => {
+                                    let f = m["fraction"].as_f64().unwrap_or(0.0);
+                                    send(json!({ "type": "progress", "file": file, "fraction": PREPARE_SHARE * f,
+                                                 "stageCode": stage, "stage": 1, "stages": 2 }));
+                                }
+                                "output" => {
+                                    let path = PathBuf::from(m["path"].as_str().unwrap_or(""));
+                                    if path.starts_with(&out) && !path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                                        got.insert(file, path);
+                                    }
+                                }
+                                "fileDone" if m["status"] != "ok" => {
+                                    got.remove(&file);
+                                    applog!("job {} prepare {command} {}: {} {}", tool.id, describe(job, &file), m["code"], m["details"]);
+                                }
+                                "done" => break,
+                                _ => {}
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if last.elapsed() > Duration::from_secs(idle) {
+                                applog!("prepare {command}: no answer for {idle} s");
+                                break;
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                proc.stdin = None;
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    if let Ok(Some(_)) = proc.child.try_wait() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                proc.kill();
+            }
+        }
+        for f in &chosen {
+            match got.remove(&f.id) {
+                Some(p) if p.is_file() => {
+                    done.insert(f.id.clone(), p);
+                }
+                _ if !ctl.cancel.load(Ordering::Relaxed) => {
+                    send(json!({ "type": "warning", "file": f.id, "code": failed_code }));
+                }
+                _ => {}
+            }
+        }
+    }
+    done
 }
 
 /// Moves one file's results to their final place. Returns (results, inputBytes, outputBytes).

@@ -119,6 +119,9 @@ export const api = {
   cancelJob: (jobId: string, afterCurrent = false) => invoke<void>("cancel_job", { jobId, afterCurrent }),
   openPath: (path: string) => invoke<void>("open_path", { path }),
   reveal: (path: string) => invoke<void>("reveal", { path }),
+  /** The details and logs in a ZIP at `path`, names hidden; returns where it went. */
+  exportLogs: (path: string) => invoke<string>("export_logs", { path }),
+  logsSuggestedPath: () => invoke<string>("logs_suggested_path"),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   engines: () => invoke<any[]>("engines_list"),
   engineDownload: (name: string, onEvent: (e: any) => void) => {

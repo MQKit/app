@@ -287,6 +287,21 @@ pub fn ocr_languages() -> Result<Vec<(String, String)>, FileError> {
     Ok(out)
 }
 
+/// The language Windows reads in when none is asked for (the user's first one it has).
+pub fn ocr_default_language() -> Option<String> {
+    use windows::Media::Ocr::OcrEngine;
+    init();
+    let engine = OcrEngine::TryCreateFromUserProfileLanguages().ok()?;
+    Some(engine.RecognizerLanguage().ok()?.LanguageTag().ok()?.to_string())
+}
+
+/// A language's name, in the language Windows is shown in ("Romanian", "Rumänisch").
+pub fn language_name(tag: &str) -> String {
+    use windows::Globalization::Language;
+    init();
+    Language::CreateLanguage(&HSTRING::from(tag)).and_then(|l| l.DisplayName()).map(|n| n.to_string()).unwrap_or_else(|_| tag.to_string())
+}
+
 pub fn ocr_max_dimension() -> u32 {
     windows::Media::Ocr::OcrEngine::MaxImageDimension().unwrap_or(10000)
 }

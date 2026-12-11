@@ -236,7 +236,13 @@
   "typeTextName": "Текст",
   "engineWhat_kokoro": "бесплатная ИИ-модель с естественными голосами, которая читает текст на вашем ПК",
   "engineWhat_lama": "бесплатная модель ИИ, которая удаляет объекты с фото, на вашем ПК",
-  "engineWhat_spleeter": "бесплатная модель ИИ, которая отделяет голос от музыки, на вашем ПК"
+  "engineWhat_spleeter": "бесплатная модель ИИ, которая отделяет голос от музыки, на вашем ПК",
+  "exportLogs": "Экспорт журналов",
+  "exportLogsHint": "ZIP-файл для службы поддержки, например по электронной почте: что произошло и почему, без имён ваших файлов.",
+  "exportedLogs": "Сохранено: {name}. Приложите его к сообщению.",
+  "exportLogsFailed": "Не удалось сохранить журналы: {error}",
+  "saveSupportDetails": "Сохранить сведения для поддержки",
+  "engineWhat_tesseract": "бесплатная программа, которая распознаёт текст на изображениях и сканах, на 12 языках, на вашем ПК"
  },
  "text": {
   "No file chosen": "Файл не выбран",
@@ -1573,7 +1579,11 @@
   "Light": "Слабое",
   "Even, clear volume": "Ровная, чёткая громкость",
   "Quiet and loud speech become equally easy to hear.": "Тихая и громкая речь становятся одинаково разборчивыми.",
-  "Cut the silence at the start and end": "Обрезать тишину в начале и в конце"
+  "Cut the silence at the start and end": "Обрезать тишину в начале и в конце",
+  "reading the text": "распознаётся текст",
+  "A PDF has no real text (it's scanned, or its letters are drawn). The app reads the text on the pages first, then makes the Word document. Check names and numbers. If a language's own letters come out wrong, add the document's language in Windows: Settings › Time & language › Language, with “Optical character recognition”.": "В PDF нет настоящего текста (он отсканирован или буквы нарисованы). Приложение сначала распознаёт текст на страницах, а затем создаёт документ Word. Проверьте имена и числа. Если особые буквы языка распознаются неверно, добавьте язык документа в Windows: «Параметры › Время и язык › Язык и регион», с компонентом «Оптическое распознавание символов».",
+  "The text on the pages couldn't be read, so they come out as pictures. Check that Windows has a language with “Optical character recognition”.": "Не удалось распознать текст на страницах, поэтому они сохраняются как изображения. Проверьте, есть ли в Windows язык с компонентом «Оптическое распознавание символов».",
+  "The document seems to be in {language}, but Windows can't read that language yet, so its own letters may come out wrong. Add it in Settings › Time & language › Language, with “Optical character recognition”, then convert again.": "Похоже, документ на языке: {language}, но Windows пока не умеет читать этот язык, поэтому его особые буквы могут распознаваться неверно. Добавьте его в разделе «Параметры › Время и язык › Язык и регион» с компонентом «Оптическое распознавание символов» и преобразуйте снова."
  },
  "keywords": {
   "ai-upscale": [

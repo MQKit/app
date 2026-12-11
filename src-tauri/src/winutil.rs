@@ -88,6 +88,27 @@ pub fn documents_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Documents")
 }
 
+/// The user's Desktop (wherever Windows keeps it, e.g. in OneDrive).
+#[cfg(windows)]
+pub fn desktop_dir() -> std::path::PathBuf {
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    unsafe {
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) {
+            let s = p.to_string().unwrap_or_default();
+            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+            if !s.is_empty() {
+                return std::path::PathBuf::from(s);
+            }
+        }
+    }
+    std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Desktop")
+}
+
+#[cfg(not(windows))]
+pub fn desktop_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Desktop")
+}
+
 #[cfg(not(windows))]
 pub fn documents_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Documents")

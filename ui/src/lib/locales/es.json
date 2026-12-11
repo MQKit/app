@@ -231,7 +231,13 @@
   "typeTextName": "Texto",
   "engineWhat_kokoro": "un modelo de IA gratuito con voces naturales que lee el texto en tu PC",
   "engineWhat_lama": "un modelo de IA gratuito que borra objetos de las fotos, en tu PC",
-  "engineWhat_spleeter": "un modelo de IA gratuito que separa la voz de la música, en tu PC"
+  "engineWhat_spleeter": "un modelo de IA gratuito que separa la voz de la música, en tu PC",
+  "exportLogs": "Exportar registros",
+  "exportLogsHint": "Un archivo ZIP para enviar al soporte, por ejemplo por correo: qué pasó y por qué, sin los nombres de tus archivos.",
+  "exportedLogs": "Guardado: {name}. Adjúntalo a tu mensaje.",
+  "exportLogsFailed": "No se pudieron guardar los registros: {error}",
+  "saveSupportDetails": "Guardar detalles para el soporte",
+  "engineWhat_tesseract": "un programa gratuito que lee el texto de imágenes y escaneos, en 12 idiomas, en tu PC"
  },
  "text": {
   "No file chosen": "Ningún archivo elegido",
@@ -1568,7 +1574,11 @@
   "Light": "Ligera",
   "Even, clear volume": "Volumen uniforme y claro",
   "Quiet and loud speech become equally easy to hear.": "La voz baja y la alta se oyen igual de bien.",
-  "Cut the silence at the start and end": "Cortar el silencio al principio y al final"
+  "Cut the silence at the start and end": "Cortar el silencio al principio y al final",
+  "reading the text": "leyendo el texto",
+  "A PDF has no real text (it's scanned, or its letters are drawn). The app reads the text on the pages first, then makes the Word document. Check names and numbers. If a language's own letters come out wrong, add the document's language in Windows: Settings › Time & language › Language, with “Optical character recognition”.": "Un PDF no tiene texto real (está escaneado o sus letras están dibujadas). La aplicación lee primero el texto de las páginas y luego crea el documento de Word. Revisa nombres y números. Si las letras propias de un idioma salen mal, agrega el idioma del documento en Windows: Configuración › Hora e idioma › Idioma y región, con «Reconocimiento óptico de caracteres».",
+  "The text on the pages couldn't be read, so they come out as pictures. Check that Windows has a language with “Optical character recognition”.": "No se pudo leer el texto de las páginas, así que salen como imágenes. Comprueba que Windows tenga un idioma con «Reconocimiento óptico de caracteres».",
+  "The document seems to be in {language}, but Windows can't read that language yet, so its own letters may come out wrong. Add it in Settings › Time & language › Language, with “Optical character recognition”, then convert again.": "El documento parece estar en {language}, pero Windows aún no puede leer ese idioma, así que sus letras propias pueden salir mal. Agrégalo en Configuración › Hora e idioma › Idioma y región, con «Reconocimiento óptico de caracteres», y vuelve a convertir."
  },
  "keywords": {
   "ai-upscale": [

@@ -221,7 +221,13 @@
   "typeTextName": "文本",
   "engineWhat_kokoro": "一个免费的 AI 模型，用自然的声音在你的电脑上朗读文本",
   "engineWhat_lama": "在你电脑上运行的免费 AI 模型，可从照片中消除物体",
-  "engineWhat_spleeter": "在你电脑上运行的免费 AI 模型，可分离人声和音乐"
+  "engineWhat_spleeter": "在你电脑上运行的免费 AI 模型，可分离人声和音乐",
+  "exportLogs": "导出日志",
+  "exportLogsHint": "用于发送给支持人员的 ZIP 文件（例如通过电子邮件）：发生了什么以及原因，不含你的文件名。",
+  "exportedLogs": "已保存：{name}。请将其附加到你的消息中。",
+  "exportLogsFailed": "无法保存日志：{error}",
+  "saveSupportDetails": "保存详细信息以供支持",
+  "engineWhat_tesseract": "一个免费程序，在你的电脑上读取图片和扫描件中的文字，支持 12 种语言"
  },
  "text": {
   "No file chosen": "未选择文件",
@@ -1558,7 +1564,11 @@
   "Light": "轻度",
   "Even, clear volume": "均衡清晰的音量",
   "Quiet and loud speech become equally easy to hear.": "小声和大声都同样容易听清。",
-  "Cut the silence at the start and end": "剪掉开头和结尾的静音"
+  "Cut the silence at the start and end": "剪掉开头和结尾的静音",
+  "reading the text": "正在读取文字",
+  "A PDF has no real text (it's scanned, or its letters are drawn). The app reads the text on the pages first, then makes the Word document. Check names and numbers. If a language's own letters come out wrong, add the document's language in Windows: Settings › Time & language › Language, with “Optical character recognition”.": "有一个 PDF 没有真正的文字（它是扫描件，或者文字是画出来的）。应用会先读取页面上的文字，再生成 Word 文档。请核对姓名和数字。如果某种语言特有的字符识别错误，请在 Windows 中添加文档的语言：“设置” › “时间和语言” › “语言和区域”，并带有“光学字符识别”。",
+  "The text on the pages couldn't be read, so they come out as pictures. Check that Windows has a language with “Optical character recognition”.": "无法读取页面上的文字，因此页面以图片形式输出。请检查 Windows 是否有带“光学字符识别”的语言。",
+  "The document seems to be in {language}, but Windows can't read that language yet, so its own letters may come out wrong. Add it in Settings › Time & language › Language, with “Optical character recognition”, then convert again.": "文档似乎是{language}，但 Windows 还无法读取这种语言，因此其特有的字符可能会识别错误。请在“设置” › “时间和语言” › “语言和区域”中添加该语言（带“光学字符识别”），然后重新转换。"
  },
  "keywords": {
   "ai-upscale": [

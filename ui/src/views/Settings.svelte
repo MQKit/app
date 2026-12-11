@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { saveLogs } from "../lib/support";
   import { onMount } from "svelte";
   import { api } from "../lib/api";
   import { t, i18n, LANGS, type Key } from "../lib/i18n.svelte";
@@ -57,6 +58,17 @@
     copied = true;
     setTimeout(() => (copied = false), 4000);
   }
+  let exported = $state("");
+  let exportError = $state("");
+  async function exportLogs() {
+    exportError = "";
+    try {
+      const name = await saveLogs();
+      if (name) exported = name;
+    } catch (err) {
+      exportError = t("exportLogsFailed", { error: String(err) });
+    }
+  }
   const installed = (e: any) => e.status === "installed" || downloads[e.name]?.installed === true;
 </script>
 
@@ -111,6 +123,12 @@
   <p>
     <button class="small" onclick={copyDiagnostics}><i class="ti ti-clipboard"></i> {t("copyDiagnostics")}</button>
     {#if copied}<span class="muted small" role="status"> {t("copiedDiagnostics")}</span>{/if}
+  </p>
+  <p class="secondary small">{t("exportLogsHint")}</p>
+  <p>
+    <button class="small" onclick={exportLogs}><i class="ti ti-file-zip"></i> {t("exportLogs")}</button>
+    {#if exported}<span class="muted small" role="status"> {t("exportedLogs", { name: exported })}</span>{/if}
+    {#if exportError}<span class="err small" role="alert"> {exportError}</span>{/if}
   </p>
   <p class="about-app"><Logo size={36} /><span><b>{t("appName")}</b><br />{t("version", { v: info.version ?? "" })}</span></p>
   <p>

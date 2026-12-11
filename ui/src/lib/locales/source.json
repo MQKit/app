@@ -588,6 +588,26 @@
    "en": "The version, Windows, the components and the app's latest messages, without your file names.",
    "ro": "Versiunea, Windows, componentele și ultimele mesaje ale aplicației, fără numele fișierelor tale."
   },
+  "exportLogs": {
+   "en": "Export logs",
+   "ro": "Exportă jurnalele"
+  },
+  "exportLogsHint": {
+   "en": "A ZIP file to send to support, by e-mail for example: what happened and why, without your file names.",
+   "ro": "Un fișier ZIP de trimis la suport, de exemplu pe e-mail: ce s-a întâmplat și de ce, fără numele fișierelor tale."
+  },
+  "exportedLogs": {
+   "en": "Saved: {name}. Attach it to your message.",
+   "ro": "Salvat: {name}. Atașează-l la mesajul tău."
+  },
+  "exportLogsFailed": {
+   "en": "The logs couldn't be saved: {error}",
+   "ro": "Jurnalele nu au putut fi salvate: {error}"
+  },
+  "saveSupportDetails": {
+   "en": "Save details for support",
+   "ro": "Salvează detaliile pentru suport"
+  },
   "savedIn": {
    "en": "Saved in {path}",
    "ro": "Salvate în {path}"
@@ -767,6 +787,10 @@
   "engineWhat_spleeter": {
    "en": "a free AI model that splits the voice from the music, on your PC",
    "ro": "un model AI gratuit care separă vocea de muzică, pe calculatorul tău"
+  },
+  "engineWhat_tesseract": {
+   "en": "a free program that reads the text in pictures and scans, in 12 languages, on your PC",
+   "ro": "un program gratuit care citește textul din poze și scanări, în 12 limbi, pe calculatorul tău"
   },
   "engineWhat_whisper-small": {
    "en": "a free AI model that turns speech into text, on your PC",
@@ -1049,6 +1073,7 @@
   "exporting": "se exportă",
   "Word is opening the document": "Word deschide documentul",
   "Word is reading the PDF": "Word citește PDF-ul",
+  "reading the text": "se citește textul",
   "saving": "se salvează",
   "Wrong password.": "Parola e greșită.",
   "The file is password protected.": "Fișierul e protejat cu parolă.",
@@ -1521,6 +1546,7 @@
   "Windows can't recognize your language yet; its own letters may come out wrong. You can add it in Settings › Time & language › Language.": "Windows nu poate recunoaște încă limba ta; literele specifice ei pot ieși greșit. O poți adăuga din Setări › Oră și limbă › Limbă.",
   "{name}_ocr": "{name}_ocr",
   "Windows has no language installed for text recognition.": "Windows nu are nicio limbă instalată pentru recunoașterea textului.",
+  "The document seems to be in {language}, but Windows can't read that language yet, so its own letters may come out wrong. Add it in Settings › Time & language › Language, with “Optical character recognition”, then convert again.": "Documentul pare scris în {language}, dar Windows nu poate citi încă limba aceasta, așa că literele ei specifice pot ieși greșit. Adaug-o din Setări › Oră și limbă › Limbă, cu „Recunoaștere optică a caracterelor”, apoi convertește din nou.",
   "Excel and PowerPoint to PDF": "Excel și PowerPoint în PDF",
   "Sheets and slides": "Tabele și prezentări",
   "page count": "număr de pagini",
@@ -1804,6 +1830,7 @@
   "pdf2docx (without Word)": "pdf2docx (fără Word)",
   "This PDF looks like a presentation or a design (coloured backgrounds, large pages). As editable text it loses its backgrounds and layout. “Exact look” keeps everything, but the pages become pictures in Word.": "Acest PDF arată ca o prezentare sau un design (fundaluri colorate, pagini mari). Ca text editabil își pierde fundalurile și așezarea. „Aspect identic” păstrează totul, dar paginile devin imagini în Word.",
   "Each page becomes a picture in Word: it looks exactly like the PDF, but the text can't be edited.": "Fiecare pagină devine o imagine în Word: arată exact ca PDF-ul, dar textul nu se poate modifica.",
+  "A PDF has no real text (it's scanned, or its letters are drawn). The app reads the text on the pages first, then makes the Word document. Check names and numbers. If a language's own letters come out wrong, add the document's language in Windows: Settings › Time & language › Language, with “Optical character recognition”.": "Un PDF nu are text adevărat (e scanat sau literele sunt desenate). Aplicația citește întâi textul de pe pagini, apoi face documentul Word. Verifică numele și cifrele. Dacă literele specifice limbii ies greșit, adaugă limba documentului în Windows: Setări › Oră și limbă › Limbă, cu „Recunoaștere optică a caracterelor”.",
   "The layout may come out a little different from the PDF, especially tables and columns. Check the result. Scanned pages stay as pictures.": "Aspectul poate ieși puțin diferit față de PDF, mai ales la tabele și coloane. Verifică rezultatul. Paginile scanate rămân imagini.",
   "This PDF is password-protected. You'll need the password to convert it.": "PDF-ul e protejat cu parolă. Vei avea nevoie de parolă ca să-l transformi.",
   "The conversion program is missing. Download it from the app and try again.": "Lipsește programul de conversie. Descarcă-l din aplicație și încearcă din nou.",
@@ -1815,6 +1842,7 @@
   "Another program is using this file. Close it there and try again.": "Fișierul e folosit de alt program. Închide-l acolo și încearcă din nou.",
   "You don't have permission to read this file or write to the chosen folder.": "Nu ai voie să citești fișierul sau să scrii în dosarul ales.",
   "The conversion couldn't finish. Try again; if it still fails, check that the file opens in its own program.": "Conversia nu a reușit să termine. Încearcă din nou; dacă tot nu merge, verifică dacă fișierul se deschide în programul lui.",
+  "The text on the pages couldn't be read, so they come out as pictures. Check that Windows has a language with “Optical character recognition”.": "Textul de pe pagini n-a putut fi citit, așa că paginile ies ca imagini. Verifică dacă Windows are o limbă cu „Recunoaștere optică a caracterelor”.",
   "Erase objects from photos": "Ștergere obiecte din poze",
   "Paint over it, it's gone": "Pictezi peste, dispare",
   "As the original": "Ca originalul",

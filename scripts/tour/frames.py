@@ -37,6 +37,25 @@ def torn(path, jump=0.5, back=0.3, longest=3):
     return sorted(bad)
 
 
+def redraws(path, first, last, jump=20, settle=5):
+    """Frames between `first` and `last` caught while the whole window repaints (a theme
+    switch): a big jump that the next frame still changes. They are left out too, so the
+    picture goes straight from before to after."""
+    f = gray_frames(path)
+    last = min(last, len(f) - 1)
+    step = lambda i: diff(f[i - 1], f[i])
+    return [i for i in range(max(first, 1), last) if step(i) >= jump and step(i + 1) >= settle]
+
+
+def half_painted(path, jump=5, rest=0.5):
+    """Frames caught with a new screen half drawn (text missing, cards blank): a jump, then
+    a smaller step that completes it, then stillness. Scrolls and fades keep moving, so
+    they don't match."""
+    f = gray_frames(path)
+    st = [0.0] + [diff(f[i - 1], f[i]) for i in range(1, len(f))]
+    return [i for i in range(1, len(f) - 2) if st[i] >= jump and 2 <= st[i + 1] <= st[i] * 0.6 and st[i + 2] < rest]
+
+
 if __name__ == "__main__":
     for p in sys.argv[1:]:
         b = torn(p)

@@ -211,7 +211,8 @@ await scene("compress", async () => {
 
 await scene("result", async () => {
   await startAndWait();
-  await sleep(300);
+  // The file rows grow with their results first: point once they have.
+  await sleep(800);
   const safe = document.querySelector(".safe");
   if (safe) await move(...target(safe, 0.3, 0.5), 900);
 });
@@ -222,6 +223,8 @@ await scene("heic", async () => {
   await dropFiles(PLAN.files.heic, "photo", "#0f8a5f");
   await openCard("HEIC to JPG");
   await startAndWait();
+  // The finished screen, before the next scene.
+  await sleep(1500);
 });
 
 await scene("mp3", async () => {
@@ -230,6 +233,8 @@ await scene("mp3", async () => {
   await dropFiles(PLAN.files.video, "movie", "#6a5bd9");
   await openCard("Video to MP3");
   await startAndWait();
+  // The finished screen, before the next scene.
+  await sleep(1500);
 });
 
 await scene("dark", async () => {

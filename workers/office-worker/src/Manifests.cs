@@ -194,7 +194,10 @@ namespace OfficeWorker
                     Obj("id", "pdf2docx", "kind", "python", "script", "pdf2docx_worker.py")),
                 // The analysis (page sizes, designs) is done by worker-core, whatever the engine.
                 "analyzeEntry", Obj("kind", "worker", "worker", "worker-core", "command", "pdf-to-word-exact"),
-                "requires", Arr(Obj("engine", "pdf2docx", "when", Obj("env", "resolvedEngine", "eq", "pdf2docx"))),
+                "requires", Arr(
+                    Obj("engine", "pdf2docx", "when", Obj("env", "resolvedEngine", "eq", "pdf2docx")),
+                    // The text of a PDF with no real text is read first (see "prepare").
+                    Obj("engine", "tesseract", "when", Obj("all", Arr(Obj("file", "noText", "eq", true, "quant", "any"), Obj("field", "layout", "eq", "editable"))))),
                 "input", Obj(
                     "extensions", Arr("pdf"),
                     "multiple", true,
@@ -205,7 +208,17 @@ namespace OfficeWorker
                     "extensions", Arr("docx", "rtf", "odt"),
                     "nameVariables", Arr(Obj("id", "pages", "label", T("număr de pagini", "page count"))),
                     "replaceOriginalAllowed", false),
-                "analysis", Obj("fast", Arr("format", "pageCount", "needsPassword", "designLike", "oversizePages")),
+                "analysis", Obj("fast", Arr("format", "pageCount", "needsPassword", "designLike", "oversizePages", "noText")),
+                // A PDF with no real text (scanned, or letters drawn as shapes) is read first,
+                // and its pages written again with that text as real text: Word or pdf2docx
+                // then take the text as it is. The user doesn't choose anything.
+                "prepare", Arr(Obj(
+                    "when", Obj("all", Arr(Obj("file", "noText", "eq", true), Obj("field", "layout", "eq", "editable"))),
+                    "worker", "worker-core",
+                    "command", "ocr",
+                    "options", Obj("output", "pdf", "retype", true, "dpi", 450),
+                    "stage", "recognize",
+                    "failedWarning", "text_not_read")),
                 "ui", Obj("preview", "none", "estimate", false),
                 "resources", Obj("class", "office", "diskFactor", 3),
                 "presets", Arr(),
@@ -256,8 +269,13 @@ namespace OfficeWorker
                         "severity", "info",
                         "message", T("Fiecare pagină devine o imagine în Word: arată exact ca PDF-ul, dar textul nu se poate modifica.",
                                      "Each page becomes a picture in Word: it looks exactly like the PDF, but the text can't be edited.")),
+                    Obj("id", "text_is_read",
+                        "when", Obj("all", Arr(Obj("file", "noText", "eq", true, "quant", "any"), Obj("field", "layout", "eq", "editable"))),
+                        "severity", "info",
+                        "message", T("Un PDF nu are text adevărat (e scanat sau literele sunt desenate). Aplicația citește întâi textul de pe pagini, apoi face documentul Word. Verifică numele și cifrele. Dacă literele specifice limbii ies greșit, adaugă limba documentului în Windows: Setări › Oră și limbă › Limbă, cu „Recunoaștere optică a caracterelor”.",
+                                     "A PDF has no real text (it's scanned, or its letters are drawn). The app reads the text on the pages first, then makes the Word document. Check names and numbers. If a language's own letters come out wrong, add the document's language in Windows: Settings › Time & language › Language, with “Optical character recognition”.")),
                     Obj("id", "layout_may_differ",
-                        "when", Obj("all", Arr(Obj("file", "format", "eq", "pdf"), Obj("field", "layout", "eq", "editable"), Obj("file", "designLike", "eq", false, "quant", "all"))),
+                        "when", Obj("all", Arr(Obj("file", "format", "eq", "pdf"), Obj("field", "layout", "eq", "editable"), Obj("file", "designLike", "eq", false, "quant", "all"), Obj("file", "noText", "ne", true, "quant", "all"))),
                         "severity", "info",
                         "message", T("Aspectul poate ieși puțin diferit față de PDF, mai ales la tabele și coloane. Verifică rezultatul. Paginile scanate rămân imagini.",
                                      "The layout may come out a little different from the PDF, especially tables and columns. Check the result. Scanned pages stay as pictures.")),
@@ -267,7 +285,17 @@ namespace OfficeWorker
                         "message", T("PDF-ul e protejat cu parolă. Vei avea nevoie de parolă ca să-l transformi.",
                                      "This PDF is password-protected. You'll need the password to convert it."))),
                 "outputBlock", Obj("defaults", Obj("nameTemplate", T("{name}", "{name}"))),
-                "errors", CommonErrors());
+                "errors", PdfToWordErrors());
+        }
+
+        private static Dictionary<string, object> PdfToWordErrors()
+        {
+            var e = CommonErrors();
+            e["text_not_read"] = T("Textul de pe pagini n-a putut fi citit, așa că paginile ies ca imagini. Verifică dacă Windows are o limbă cu „Recunoaștere optică a caracterelor”.",
+                                   "The text on the pages couldn't be read, so they come out as pictures. Check that Windows has a language with “Optical character recognition”.");
+            e["language_not_installed"] = T("Documentul pare scris în {language}, dar Windows nu poate citi încă limba aceasta, așa că literele ei specifice pot ieși greșit. Adaug-o din Setări › Oră și limbă › Limbă, cu „Recunoaștere optică a caracterelor”, apoi convertește din nou.",
+                                            "The document seems to be in {language}, but Windows can't read that language yet, so its own letters may come out wrong. Add it in Settings › Time & language › Language, with “Optical character recognition”, then convert again.");
+            return e;
         }
     }
 }
