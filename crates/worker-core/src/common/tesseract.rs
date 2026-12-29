@@ -6,9 +6,9 @@
 use super::winrt::OcrWord;
 use contract::{FileError, Request};
 use image::GrayImage;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::process::{Command, Stdio};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -38,16 +38,31 @@ pub fn model(dir: &Path, iso: &str) -> Option<&'static str> {
     dir.join("tessdata").join(format!("{code}.traineddata")).is_file().then_some(code)
 }
 
-static SEQ: AtomicU32 = AtomicU32::new(0);
-
 /// Lines of words found in an encoded image, read with `model` at `dpi`. A word read as
 /// signs only (a lone "1" or "0" in a table's cell comes out as "]" or "$)") is read again
 /// on its own, as one word; it is taken when that reading has a letter or a digit.
-pub fn read(dir: &Path, image: &[u8], model: &str, dpi: f64, work: &Path, threads: u32) -> Result<Vec<Vec<OcrWord>>, FileError> {
+pub fn read(dir: &Path, image: &[u8], model: &str, dpi: f64, threads: u32) -> Result<Vec<Vec<OcrWord>>, FileError> {
     let mut gray = image::load_from_memory(image).map_err(super::img::img_err)?.to_luma8();
     remove_rules(&mut gray, dpi);
-    std::fs::create_dir_all(work).map_err(|e| FileError::engine(format!("work folder: {e}")))?;
-    let mut lines = parse_tsv(&run(dir, &gray, model, "3", dpi, work, threads)?);
+    let mut lines = parse_tsv(&run(dir, &gray, model, "3", dpi, threads, &[])?);
+    // One black-and-white threshold for the whole page loses the text on a coloured or
+    // shaded part (an ID card on a white page, a shadow across a photo): there the page is
+    // read with a threshold for each place too. Not always: that one loses white text on a
+    // dark band (a table's header). The reading with clearly more sure text is kept.
+    let (all, sure) = sure_letters(&lines);
+    if uneven_background(&gray, dpi) || (all > 0.0 && sure < all * 0.75) {
+        let mut local = parse_tsv(&run(dir, &gray, model, "3", dpi, threads, &["-c", "thresholding_method=2"])?);
+        let (l_all, l_sure) = sure_letters(&local);
+        // Mostly guesses: marks of a photo or a pattern, not text.
+        if l_sure > sure * 1.05 + 3.0 && l_sure >= l_all * 0.5 {
+            // The pattern leaves scraps of signs between the words.
+            for l in &mut local {
+                l.retain(|w| w.word.text.chars().any(char::is_alphanumeric) || w.word.conf.unwrap_or(1.0) >= 0.5);
+            }
+            local.retain(|l| !l.is_empty());
+            lines = local;
+        }
+    }
     let has = |t: &str| t.chars().any(char::is_alphanumeric);
     let number = |t: &str| t.chars().any(|c| c.is_ascii_digit()) && t.chars().all(|c| c.is_ascii_digit() || ".,/:-".contains(c));
     // Signs where a figure must be: between numbers ("2026 $) 0"), or a single sign that
@@ -73,7 +88,7 @@ pub fn read(dir: &Path, image: &[u8], model: &str, dpi: f64, work: &Path, thread
         .collect();
     for (i, j) in figures {
         let crop = cut(&gray, &lines[i][j].word);
-        let again = parse_tsv(&run_with(dir, &crop, model, "7", dpi, work, threads, &["-c", "tessedit_char_whitelist=0123456789"])?);
+        let again = parse_tsv(&run(dir, &crop, model, "7", dpi, threads, &["-c", "tessedit_char_whitelist=0123456789"])?);
         let text: String = again.iter().flatten().map(|w| w.word.text.as_str()).collect();
         if number(&text) && text.chars().count() <= 3 {
             lines[i][j].word.text = text;
@@ -111,35 +126,85 @@ fn cut(gray: &GrayImage, w: &OcrWord) -> GrayImage {
     out
 }
 
-/// One Tesseract run on a picture: its TSV.
-fn run(dir: &Path, gray: &GrayImage, model: &str, psm: &str, dpi: f64, work: &Path, threads: u32) -> Result<String, FileError> {
-    run_with(dir, gray, model, psm, dpi, work, threads, &[])
+/// The letters and digits read: how many, and how many weighed by how sure each word is.
+/// The filler of an ID's machine-readable rows ("<<<<") makes good words look unsure, so
+/// they are left out.
+fn sure_letters(lines: &[Vec<TWord>]) -> (f64, f64) {
+    let (mut all, mut sure) = (0.0, 0.0);
+    for w in lines.iter().flatten().map(|w| &w.word).filter(|w| !w.text.contains('<')) {
+        let n = w.text.chars().filter(|c| c.is_alphanumeric()).count() as f64;
+        all += n;
+        sure += n * w.conf.unwrap_or(0.0);
+    }
+    (all, sure)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_with(dir: &Path, gray: &GrayImage, model: &str, psm: &str, dpi: f64, work: &Path, threads: u32, extra: &[&str]) -> Result<String, FileError> {
-    let input = work.join(format!("tess-{}-{}.png", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
-    gray.save(&input).map_err(super::img::img_err)?;
+/// Is a good part of the page on a darker background than the rest? Each square (a sixth
+/// of an inch) counts by its lighter pixels, the paper between the letters.
+fn uneven_background(g: &GrayImage, dpi: f64) -> bool {
+    let (w, h) = g.dimensions();
+    let side = ((dpi / 6.0) as u32).max(8);
+    let mut paper = Vec::new();
+    for by in 0..h / side {
+        for bx in 0..w / side {
+            let mut px: Vec<u8> = Vec::with_capacity(((side / 2 + 1) * (side / 2 + 1)) as usize);
+            for y in (by * side..(by + 1) * side).step_by(2) {
+                for x in (bx * side..(bx + 1) * side).step_by(2) {
+                    px.push(g.get_pixel(x, y)[0]);
+                }
+            }
+            let at = px.len() * 3 / 4;
+            paper.push(*px.select_nth_unstable(at).1);
+        }
+    }
+    if paper.is_empty() {
+        return false;
+    }
+    let at = paper.len() * 9 / 10;
+    let light = *paper.select_nth_unstable(at).1;
+    let darker = paper.iter().filter(|&&p| p.saturating_add(20) < light).count();
+    darker * 50 >= paper.len()
+}
+
+/// One Tesseract run on a picture: its TSV. The picture goes in through a pipe and the
+/// models by a relative path: Tesseract can't open paths with letters outside Windows'
+/// legacy code page (a user folder named "Ștefan").
+fn run(dir: &Path, gray: &GrayImage, model: &str, psm: &str, dpi: f64, threads: u32, extra: &[&str]) -> Result<String, FileError> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    gray.write_to(&mut png, image::ImageFormat::Png).map_err(super::img::img_err)?;
+    let png = png.into_inner();
+    // For development: the pictures Tesseract was given, kept to look at.
+    if let Some(keep) = std::env::var_os("MQKIT_KEEP_OCR_INPUT") {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let _ = std::fs::write(Path::new(&keep).join(format!("tess-{stamp}.png")), &png);
+    }
     let mut cmd = Command::new(dir.join("tesseract.exe"));
-    cmd.arg(&input)
-        .arg("stdout")
+    cmd.current_dir(dir)
+        .args(["stdin", "stdout"])
         .args(["-l", model, "--psm", psm, "--dpi"])
         .arg(format!("{}", dpi.round() as u32))
-        .arg("--tessdata-dir")
-        .arg(dir.join("tessdata"))
+        .args(["--tessdata-dir", "tessdata"])
         // TSV (words with their boxes) and nothing else, without the config files.
         .args(["-c", "tessedit_create_tsv=1", "-c", "tessedit_create_txt=0"])
         .args(extra)
-        .env("OMP_THREAD_LIMIT", threads.max(1).to_string());
+        .env("OMP_THREAD_LIMIT", threads.max(1).to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // no console window
-    let out = cmd.output().map_err(|e| FileError::engine(format!("tesseract: {e}")));
-    // For development: the pictures Tesseract was given, kept to look at.
-    if let Some(keep) = std::env::var_os("MQKIT_KEEP_OCR_INPUT") {
-        let _ = std::fs::copy(&input, Path::new(&keep).join(input.file_name().unwrap_or_default()));
-    }
-    let _ = std::fs::remove_file(&input);
-    let out = out?;
+    let failed = |e: std::io::Error| FileError::engine(format!("tesseract: {e}"));
+    let mut child = cmd.spawn().map_err(failed)?;
+    // Written from a thread, so a full output pipe can't block both sides. A write that
+    // fails means Tesseract stopped: its exit code and message say why.
+    let pipe = child.stdin.take();
+    let writer = std::thread::spawn(move || {
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.write_all(&png);
+        }
+    });
+    let out = child.wait_with_output().map_err(failed)?;
+    let _ = writer.join();
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(FileError::engine(format!("tesseract stopped ({}): {}", out.status, err.trim())));
@@ -172,7 +237,7 @@ fn parse_tsv(tsv: &str) -> Vec<Vec<TWord>> {
             lines.push(Vec::new());
             current = Some(key);
         }
-        lines.last_mut().unwrap().push(TWord { word: OcrWord { text: text.to_string(), x: n(6), y: n(7), w: n(8), h: n(9) } });
+        lines.last_mut().unwrap().push(TWord { word: OcrWord { text: text.to_string(), x: n(6), y: n(7), w: n(8), h: n(9), conf: Some((n(10) / 100.0).clamp(0.0, 1.0)) } });
     }
     lines
 }
@@ -274,6 +339,24 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].iter().map(|w| w.word.text.as_str()).collect::<Vec<_>>(), ["CNP", "1710313380888,"]);
         assert_eq!((lines[1][0].word.x, lines[1][0].word.w), (10.0, 60.0));
+    }
+
+    #[test]
+    fn a_card_on_a_white_page_is_an_uneven_background() {
+        let mut g = GrayImage::from_pixel(1200, 1600, image::Luma([252]));
+        // Text on white paper: dark strokes, the paper between them.
+        for y in (100..1500).filter(|y| y % 50 < 20) {
+            for x in (100..1100).filter(|x| x % 12 < 4) {
+                g.put_pixel(x, y, image::Luma([10]));
+            }
+        }
+        assert!(!uneven_background(&g, 300.0));
+        for y in 200..700 {
+            for x in 300..900 {
+                g.put_pixel(x, y, image::Luma([215]));
+            }
+        }
+        assert!(uneven_background(&g, 300.0));
     }
 
     #[test]

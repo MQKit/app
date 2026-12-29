@@ -277,6 +277,8 @@ pub struct OcrWord {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    /// How sure the reader is of the word (0 to 1); Windows' reader doesn't say.
+    pub conf: Option<f64>,
 }
 
 /// The languages Windows can read (Settings › Time & language › Language packs).
@@ -341,7 +343,7 @@ pub fn ocr_image(data: &[u8], lang: Option<&str>) -> Result<Vec<Vec<OcrWord>>, F
         for j in 0..ws.Size().map_err(win_err)? {
             let w = ws.GetAt(j).map_err(win_err)?;
             let r = w.BoundingRect().map_err(win_err)?;
-            words.push(OcrWord { text: w.Text().map_err(win_err)?.to_string(), x: r.X as f64, y: r.Y as f64, w: r.Width as f64, h: r.Height as f64 });
+            words.push(OcrWord { text: w.Text().map_err(win_err)?.to_string(), x: r.X as f64, y: r.Y as f64, w: r.Width as f64, h: r.Height as f64, conf: None });
         }
         lines.push(words);
     }

@@ -127,13 +127,13 @@ impl Plugin for Ocr {
         let font = (want_pdf && !retype).then(|| add_font(&mut doc));
         // A page read: its picture, the lines found, which way up it was read.
         let threads = req.limits.threads;
-        let read_page = |doc: &Document, p: u32, page_id: ObjectId, reader: &Reader| -> Result<(Vec<u8>, Vec<Vec<winrt::OcrWord>>, u32), FileError> {
+        let read_page = |doc: &Document, p: u32, page_id: ObjectId, reader: &Reader, usual: u32| -> Result<(Vec<u8>, Vec<Vec<winrt::OcrWord>>, u32), FileError> {
             let (w_pt, h_pt) = pdf::displayed_size(doc, page_id);
             // Pixels for the OCR engine: 300 dpi, within the engine's limit.
             let dpi = req.f64_or("dpi", DPI).clamp(150.0, 600.0).min(max_dim * 72.0 / w_pt.max(h_pt));
             let png = renderer.render_png(p - 1, dpi, false)?;
-            let read = |img: &[u8]| reader.read(img, dpi, &ctx.work_dir, threads);
-            let (mut lines, turn) = read_any_way_up(&png, &read)?;
+            let read = |img: &[u8]| reader.read(img, dpi, threads);
+            let (mut lines, turn) = read_any_way_up(&png, usual, &read)?;
             lines.iter_mut().for_each(join_number_pieces);
             lines.iter_mut().for_each(|l| fix_month_names(l));
             Ok((png, lines, turn))
@@ -142,10 +142,13 @@ impl Plugin for Ocr {
         // language the document is in. Then the best reader for it: Tesseract's model for
         // it, else Windows' reader in it. When neither has it, its own letters (ă, ß, ł…)
         // may come out wrong, and the user is told.
+        // The way up the last page was read: the next one is tried that way first.
+        let mut usual = 0;
         let mut first: Option<(u32, (Vec<u8>, Vec<Vec<winrt::OcrWord>>, u32))> = None;
         if asked.is_empty() {
             if let Some(&p0) = chosen.first() {
-                let page = read_page(&doc, p0, page_ids[(p0 - 1) as usize], &reader)?;
+                let page = read_page(&doc, p0, page_ids[(p0 - 1) as usize], &reader, usual)?;
+                usual = page.2;
                 let own = winrt::ocr_default_language().unwrap_or_default();
                 let mut better = None;
                 if let Some(iso) = guess_language(&page.1) {
@@ -179,8 +182,9 @@ impl Plugin for Ocr {
             let (w_pt, h_pt) = pdf::displayed_size(&doc, page_id);
             let (png, lines, turn) = match first.take() {
                 Some((p0, page)) if p0 == *p => page,
-                _ => read_page(&doc, *p, page_id, &reader)?,
+                _ => read_page(&doc, *p, page_id, &reader, usual)?,
             };
+            usual = turn;
             let (px_w, px_h) = png_size(&png);
             let k = w_pt / px_w.max(1) as f64; // points per pixel
             if want_pdf {
@@ -402,13 +406,29 @@ fn image_document(ctx: &Ctx, f: &FileRef) -> Result<(Document, Vec<ObjectId>, wi
     Ok((doc, ids, renderer))
 }
 
+/// A word running up or down the picture: its box is taller than wide. (Chinese and
+/// Japanese may be written that way.)
+fn sideways(w: &winrt::OcrWord) -> bool {
+    w.h > w.w * 1.2 && w.text.chars().filter(|c| c.is_alphanumeric()).count() >= 3 && w.text.chars().all(|c| (c as u32) < 0x2E80)
+}
+
 /// How much real text a reading found: (letters in words, letters in clean words). Text
 /// read the wrong way up comes out as scraps mixing letters, digits and signs ("110K",
-/// "')xo)"), so few of its words are clean.
+/// "')xo)"), so few of its words are clean. A reader that says how sure it is of a word
+/// is believed instead: upside down, it is sure of nothing. Tesseract also reads lines
+/// that run up or down the picture; those say the page is on its side.
 fn letters(lines: &[Vec<winrt::OcrWord>]) -> (usize, usize) {
     let (mut all, mut clean) = (0, 0);
+    let mut sure = 0.0;
     for w in lines.iter().flatten() {
         let n = w.text.chars().filter(|c| c.is_alphanumeric()).count();
+        if let Some(conf) = w.conf {
+            if n >= 2 {
+                all += n;
+                sure += if sideways(w) { 0.0 } else { n as f64 * conf };
+            }
+            continue;
+        }
         // Numbers (a table of amounts, dates) say nothing either way: read upside down,
         // the letters come out as signs and digits mixed with them, not as clean numbers.
         let number = w.text.chars().all(|c| c.is_ascii_digit() || ".,/:-%()".contains(c));
@@ -422,43 +442,62 @@ fn letters(lines: &[Vec<winrt::OcrWord>]) -> (usize, usize) {
             clean += n;
         }
     }
-    (all, clean)
+    (all, clean + sure as usize)
 }
 
-/// Enough clean text that the page was surely read the right way up.
-fn reads_well((all, clean): (usize, usize)) -> bool {
-    clean >= 200 && clean * 100 >= all * 85
+/// Enough clean text that the page was surely read the right way up. A reader that says
+/// how sure it is needs less: upside down, it is hardly ever a quarter sure.
+fn reads_well(lines: &[Vec<winrt::OcrWord>], (all, clean): (usize, usize)) -> bool {
+    let (enough, share) = if lines.iter().flatten().any(|w| w.conf.is_some()) { (60, 60) } else { (200, 85) };
+    clean >= enough && clean * 100 >= all * share
 }
 
-/// Reads the page; when little real text comes out, also turned a quarter, half and three
-/// quarters, for pages scanned sideways or upside down. The turn (clockwise degrees) that
-/// read the most clean text wins.
-fn read_any_way_up(png: &[u8], read: &dyn Fn(&[u8]) -> Result<Vec<Vec<winrt::OcrWord>>, FileError>) -> Result<(Vec<Vec<winrt::OcrWord>>, u32), FileError> {
-    let upright = read(png)?;
-    let found = letters(&upright);
-    // Read well, or hardly anything to read (a photo): no need to turn it.
-    if reads_well(found) || found.0 < 20 {
-        return Ok((upright, 0));
-    }
-    let Ok(im) = image::load_from_memory(png) else { return Ok((upright, 0)) };
-    // Much text but little of it clean: most likely upside down.
-    let order = if found.0 >= 200 { [180u32, 90, 270] } else { [90, 270, 180] };
-    let mut best = (upright, 0u32, found.1);
-    for turn in order {
+/// Reads the page, turned `usual` (clockwise degrees: 0, or the way up of the page before);
+/// when little real text comes out, also turned a quarter, half and three quarters more,
+/// for pages scanned sideways or upside down. The turn that read the most clean text wins.
+fn read_any_way_up(png: &[u8], usual: u32, read: &dyn Fn(&[u8]) -> Result<Vec<Vec<winrt::OcrWord>>, FileError>) -> Result<(Vec<Vec<winrt::OcrWord>>, u32), FileError> {
+    let turned = |im: &image::DynamicImage, turn: u32| {
         let turned = match turn {
+            0 => im.clone(),
             90 => im.rotate90(),
             180 => im.rotate180(),
             _ => im.rotate270(),
         };
         let mut data = std::io::Cursor::new(Vec::new());
-        if turned.write_to(&mut data, image::ImageFormat::Bmp).is_err() {
-            continue;
+        turned.write_to(&mut data, image::ImageFormat::Bmp).ok().map(|()| data.into_inner())
+    };
+    let mut im = None;
+    let mut usual = usual;
+    let first = if usual == 0 {
+        read(png)?
+    } else {
+        im = image::load_from_memory(png).ok();
+        match im.as_ref().and_then(|im| turned(im, usual)) {
+            Some(data) => read(&data)?,
+            None => {
+                usual = 0;
+                read(png)?
+            }
         }
-        let lines = read(data.get_ref())?;
+    };
+    let found = letters(&first);
+    // Read well, or hardly anything to read (a photo): no need to turn it.
+    if reads_well(&first, found) || found.0 < 20 {
+        return Ok((first, usual));
+    }
+    let Some(im) = im.or_else(|| image::load_from_memory(png).ok()) else { return Ok((first, usual)) };
+    // Much text but little of it clean: most likely upside down, unless its lines run up
+    // or down the picture.
+    let aside = first.iter().flatten().filter(|w| sideways(w)).count() * 2 > first.iter().flatten().count();
+    let order = if found.0 >= 200 && !aside { [180u32, 90, 270] } else { [90, 270, 180] };
+    let mut best = (first, usual, found.1);
+    for turn in order.map(|t| (usual + t) % 360) {
+        let Some(data) = turned(&im, turn) else { continue };
+        let lines = read(&data)?;
         let n = letters(&lines);
         // Clearly more text than the other ways: not just a few scraps more.
         if n.1 > best.2 * 3 / 2 + 10 {
-            let done = reads_well(n);
+            let done = reads_well(&lines, n);
             best = (lines, turn, n.1);
             if done {
                 break;
@@ -505,10 +544,10 @@ enum Reader {
 }
 
 impl Reader {
-    fn read(&self, img: &[u8], dpi: f64, work: &std::path::Path, threads: u32) -> Result<Vec<Vec<winrt::OcrWord>>, FileError> {
+    fn read(&self, img: &[u8], dpi: f64, threads: u32) -> Result<Vec<Vec<winrt::OcrWord>>, FileError> {
         match self {
             Reader::Windows(lang) => winrt::ocr_image(img, lang.as_deref()),
-            Reader::Tesseract(dir, model) => tesseract::read(dir, img, model, dpi, work, threads),
+            Reader::Tesseract(dir, model) => tesseract::read(dir, img, model, dpi, threads),
         }
     }
 }
@@ -565,8 +604,69 @@ const MARKERS: &[(&str, &[&str])] = &[
     ("tr", &["ve", "bir", "bu", "için", "ile", "olarak", "çok", "daha", "olan", "gibi"]),
 ];
 
+/// Words found on short documents (IDs, receipts, invoices), which have few or none of the
+/// words above. Without accents: the first reading, in English, loses them.
+const DOCUMENT_WORDS: &[(&str, &[&str])] = &[
+    ("ro", &["nume", "prenume", "cetatenie", "nastere", "nasterii", "domiciliu", "adresa", "emisa", "eliberat", "valabilitate", "identitate", "permis", "conducere", "romania", "romana", "jud", "judet", "judetul", "mun", "strada", "bon", "lei", "factura", "chitanta", "cantitate", "pret", "suma", "multumim"]),
+    ("en", &["name", "names", "surname", "nationality", "birth", "address", "issued", "expiry", "validity", "identity", "licence", "license", "signature", "receipt", "invoice", "quantity", "price", "amount", "thank", "you"]),
+    ("fr", &["nom", "prenom", "prenoms", "nationalite", "naissance", "adresse", "delivree", "validite", "identite", "permis", "conduire", "facture", "recu", "quantite", "prix", "montant", "merci"]),
+    ("de", &["vorname", "geburtsort", "geburtsdatum", "geburtstag", "staatsangehorigkeit", "anschrift", "behorde", "gultig", "personalausweis", "fuhrerschein", "rechnung", "strasse", "menge", "preis", "betrag", "summe", "mwst", "danke"]),
+    ("es", &["nombre", "apellidos", "nacionalidad", "nacimiento", "domicilio", "validez", "identidad", "permiso", "factura", "recibo", "cantidad", "precio", "importe", "gracias"]),
+    ("it", &["nome", "cognome", "cittadinanza", "nascita", "indirizzo", "residenza", "scadenza", "identita", "patente", "fattura", "ricevuta", "quantita", "prezzo", "importo", "grazie"]),
+    ("pt", &["nome", "apelido", "nacionalidade", "nascimento", "morada", "validade", "identidade", "cidadao", "fatura", "recibo", "quantidade", "preco", "valor", "obrigado"]),
+    ("pl", &["imie", "imiona", "nazwisko", "obywatelstwo", "urodzenia", "miejsce", "wazny", "dowod", "osobisty", "prawo", "jazdy", "faktura", "paragon", "fiskalny", "ilosc", "cena", "kwota", "dziekujemy"]),
+    ("tr", &["adi", "soyadi", "uyrugu", "dogum", "yeri", "gecerlilik", "kimlik", "surucu", "fatura", "fis", "miktar", "fiyat", "tutar", "toplam", "tarih", "tesekkurler"]),
+];
+
+/// Lowercase, without accents.
+fn plain(word: &str) -> String {
+    word.to_lowercase()
+        .chars()
+        .filter_map(|c| {
+            Some(match c {
+                'ă' | 'â' | 'à' | 'á' | 'ã' | 'ä' | 'ą' => 'a',
+                'é' | 'è' | 'ê' | 'ë' | 'ę' => 'e',
+                'î' | 'í' | 'ì' | 'ï' | 'ı' => 'i',
+                'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+                'ú' | 'ù' | 'û' | 'ü' => 'u',
+                'ș' | 'ş' | 'ś' => 's',
+                'ț' | 'ţ' => 't',
+                'ç' | 'ć' => 'c',
+                'ğ' => 'g',
+                'ł' => 'l',
+                'ń' | 'ñ' => 'n',
+                'ź' | 'ż' => 'z',
+                // The dot of a Turkish İ, left by the lowercase.
+                '\u{307}' => return None,
+                c => c,
+            })
+        })
+        .collect()
+}
+
+/// The language of a page with little text, from the words such documents have. On an ID,
+/// "Nume/Nom/Last name" says the same in several languages, the document's own first: only
+/// that one counts.
+fn guess_short(lines: &[Vec<winrt::OcrWord>]) -> Option<&'static str> {
+    let mut words = Vec::new();
+    for line in lines {
+        let text = line.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        let own = text.split('/').next().unwrap_or("");
+        words.extend(own.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 1).map(plain));
+    }
+    if words.len() > 150 {
+        return None;
+    }
+    let mut scores: Vec<(&str, usize)> = DOCUMENT_WORDS.iter().map(|(iso, list)| (*iso, words.iter().filter(|w| list.contains(&w.as_str())).count())).collect();
+    scores.sort_by_key(|s| std::cmp::Reverse(s.1));
+    (scores[0].1 >= 2 && scores[0].1 >= scores[1].1 * 2).then_some(scores[0].0)
+}
+
 /// The language most of a page's words belong to, when it is clear.
 fn guess_language(lines: &[Vec<winrt::OcrWord>]) -> Option<&'static str> {
+    if let Some(iso) = guess_short(lines) {
+        return Some(iso);
+    }
     let words: Vec<String> = lines.iter().flatten().map(|w| w.text.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).collect();
     let mut scores: Vec<(&str, usize)> = MARKERS.iter().map(|(iso, list)| (*iso, words.iter().filter(|w| list.contains(&w.as_str())).count())).collect();
     scores.sort_by_key(|s| std::cmp::Reverse(s.1));
@@ -733,7 +833,7 @@ mod tests {
     use super::*;
 
     fn w(text: &str, x: f64, w: f64) -> winrt::OcrWord {
-        winrt::OcrWord { text: text.into(), x, y: 0.0, w, h: 20.0 }
+        winrt::OcrWord { text: text.into(), x, y: 0.0, w, h: 20.0, conf: None }
     }
 
     fn joined(words: Vec<winrt::OcrWord>) -> Vec<String> {
@@ -761,6 +861,29 @@ mod tests {
         assert_eq!(guess_language(&en), Some("en"));
         assert_eq!(guess_language(&[line("4336 4335 1329283524/10.12.2026")]), None);
         assert!(same_language("ro-RO", "ro") && !same_language("en-US", "ro"));
+    }
+
+    #[test]
+    fn language_of_a_short_document() {
+        let line = |t: &str| t.split(' ').map(|x| w(x, 0.0, 10.0)).collect::<Vec<_>>();
+        // An ID in three languages, read in English: its own language comes first.
+        let id = vec![line("Nume/Nom/Last name"), line("POPESCU"), line("Cetatenie/Nationalite/Nationality"), line("Loc nastere/Lieu de naissance/Place of birth"), line("Domiciliu/Adresse/Address")];
+        assert_eq!(guess_language(&id), Some("ro"));
+        assert_eq!(guess_language(&[line("Surname"), line("Given names"), line("Place of birth")]), Some("en"));
+        assert_eq!(guess_language(&[line("Vorname"), line("Gültig bis"), line("Geburtsort")]), Some("de"));
+        assert_eq!(guess_language(&[line("TOTAL 33.60"), line("ABC 12")]), None);
+    }
+
+    #[test]
+    fn the_way_up_goes_by_how_sure_the_reader_is() {
+        let word = |text: &str, wide: f64, high: f64, conf: f64| winrt::OcrWord { text: text.into(), x: 0.0, y: 0.0, w: wide, h: high, conf: Some(conf) };
+        // Upright, two rows of an ID's codes, not clean words but sure; upside down, scraps
+        // that look like words, sure of nothing.
+        let upright = letters(&[vec![word("IDROUPOPESCU<<MARIA<<<<", 600.0, 30.0, 0.6), word("696718", 100.0, 30.0, 0.95)]]);
+        let turned = letters(&[vec![word("VIYVW", 100.0, 30.0, 0.1), word("esiwa", 100.0, 30.0, 0.2), word("NDISAdOdNOUCI", 300.0, 30.0, 0.05)]]);
+        assert!(upright.1 > turned.1 * 3 / 2 + 10);
+        // Lines that run down the picture: the page is on its side.
+        assert_eq!(letters(&[vec![word("Contract", 30.0, 200.0, 0.95)]]), (8, 0));
     }
 
     #[test]
