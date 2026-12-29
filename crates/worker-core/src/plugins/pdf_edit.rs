@@ -9,7 +9,7 @@
 //!          shown (after /Rotate), from its top-left corner.
 
 use super::{file_size, Analysis, Ctx, Plugin};
-use crate::common::{b64, font::PdfFont, img, pdf};
+use crate::common::{b64, font::{self, FontIds, PdfFont}, img, pdf};
 use contract::{t, FileError, FileRef, Request};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use serde_json::{json, Map, Value};
@@ -101,7 +101,7 @@ impl Plugin for PdfEdit {
         } else {
             None
         };
-        let font_id = doc.new_object_id();
+        let font_id = font::reserve(&mut doc);
 
         let filled = fill_form(&mut doc, &form, font.as_mut(), font_id);
         place_edits(&mut doc, &edits, font.as_mut(), font_id, req)?;
@@ -117,8 +117,7 @@ impl Plugin for PdfEdit {
             });
         }
         if let Some(font) = &font {
-            let dict = font.embed(&mut doc)?;
-            doc.objects.insert(font_id, Object::Dictionary(dict));
+            font.embed(&mut doc, font_id)?;
         }
         let out = ctx.file_dir(&f.id)?.join("result.pdf");
         pdf::save(&mut doc, &out, false)?;
@@ -367,7 +366,7 @@ fn wrap(font: &mut PdfFont, text: &str, width: f64) -> Vec<String> {
 
 /// The look of a text field holding `text`, drawn with our font (any language).
 #[allow(clippy::too_many_arguments)]
-fn text_appearance(doc: &mut Document, font: &mut PdfFont, font_id: ObjectId, w: f64, h: f64, text: &str, da: &str, quad: i64, multiline: bool) -> ObjectId {
+fn text_appearance(doc: &mut Document, font: &mut PdfFont, font_id: FontIds, w: f64, h: f64, text: &str, da: &str, quad: i64, multiline: bool) -> ObjectId {
     let (da_size, color) = parse_da(da);
     let pad = 2.0;
     let mut s = format!("/Tx BMC q {pad} {pad} {:.2} {:.2} re W n BT /FAP ", (w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0));
@@ -379,7 +378,7 @@ fn text_appearance(doc: &mut Document, font: &mut PdfFont, font_id: ObjectId, w:
             let run = font.shape(l);
             let x = match quad { 1 => (w - run.width * size) / 2.0, 2 => w - pad - run.width * size, _ => pad };
             let y = h - pad - size * (i as f64 + 1.0) * 1.15 + size * 0.2;
-            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("1 0 0 1 {x:.2} {y:.2} Tm {}\n", run.op()));
+            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("1 0 0 1 {x:.2} {y:.2} Tm {}\n", run.op("FAP", size)));
         }
     } else {
         let line = text.replace('\n', " ");
@@ -391,18 +390,22 @@ fn text_appearance(doc: &mut Document, font: &mut PdfFont, font_id: ObjectId, w:
         }
         let x = match quad { 1 => (w - run.width * size) / 2.0, 2 => w - pad - run.width * size, _ => pad };
         let y = (h - size) / 2.0 + size * 0.22;
-        let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{size:.2} Tf {color} 1 0 0 1 {x:.2} {y:.2} Tm {}\n", run.op()));
+        let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{size:.2} Tf {color} 1 0 0 1 {x:.2} {y:.2} Tm {}\n", run.op("FAP", size)));
     }
     s.push_str("ET Q EMC\n");
+    let mut fonts = lopdf::Dictionary::new();
+    for (name, id) in font.resources("FAP", font_id) {
+        fonts.set(name, id);
+    }
     let stream = Stream::new(dictionary! {
         "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), Object::Real(w as f32), Object::Real(h as f32)],
-        "Resources" => dictionary! { "Font" => dictionary! { "FAP" => font_id } }
+        "Resources" => dictionary! { "Font" => fonts }
     }, s.into_bytes());
     doc.add_object(stream)
 }
 
 /// Writes the values into the fields. Returns whether anything was filled.
-fn fill_form(doc: &mut Document, form: &Map<String, Value>, mut font: Option<&mut PdfFont>, font_id: ObjectId) -> bool {
+fn fill_form(doc: &mut Document, form: &Map<String, Value>, mut font: Option<&mut PdfFont>, font_id: FontIds) -> bool {
     if form.is_empty() {
         return false;
     }
@@ -550,7 +553,7 @@ fn rgb(c: &str) -> String {
     format!("{:.3} {:.3} {:.3}", c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0)
 }
 
-fn place_edits(doc: &mut Document, edits: &[Value], mut font: Option<&mut PdfFont>, font_id: ObjectId, req: &Request) -> Result<(), FileError> {
+fn place_edits(doc: &mut Document, edits: &[Value], mut font: Option<&mut PdfFont>, font_id: FontIds, req: &Request) -> Result<(), FileError> {
     let pages: Vec<ObjectId> = doc.get_pages().values().copied().collect();
     let mut per_page: HashMap<usize, (String, Vec<(String, Object)>)> = HashMap::new();
     let highlight = doc.add_object(dictionary! { "Type" => "ExtGState", "ca" => 0.4, "BM" => "Multiply" });
@@ -576,11 +579,11 @@ fn place_edits(doc: &mut Document, edits: &[Value], mut font: Option<&mut PdfFon
                 for (j, line) in text.split('\n').enumerate() {
                     let run = font.shape(line);
                     let ly = y + h - size * 0.92 - j as f64 * size * 1.25;
-                    entry.0.push_str(&format!("1 0 0 1 {x:.2} {ly:.2} Tm {}\n", run.op()));
+                    entry.0.push_str(&format!("1 0 0 1 {x:.2} {ly:.2} Tm {}\n", run.op("FED", size)));
                 }
                 entry.0.push_str("ET\n");
                 if !entry.1.iter().any(|(n, _)| n == "FED") {
-                    entry.1.push(("FED".into(), Object::Reference(font_id)));
+                    entry.1.extend(font.resources("FED", font_id).into_iter().map(|(n, id)| (n, Object::Reference(id))));
                 }
             }
             "image" | "signature" => {
@@ -625,7 +628,7 @@ fn place_edits(doc: &mut Document, edits: &[Value], mut font: Option<&mut PdfFon
     for (page_no, (mut content, objects)) in per_page {
         content.push_str("Q\n");
         let res: Vec<(&str, &str, Object)> = objects.iter().map(|(n, o)| {
-            let cat = if n == "FED" { "Font" } else if n == "GSHL" { "ExtGState" } else { "XObject" };
+            let cat = if n.starts_with("FED") { "Font" } else if n == "GSHL" { "ExtGState" } else { "XObject" };
             (cat, n.as_str(), o.clone())
         }).collect();
         pdf::append_content(doc, pages[page_no - 1], content.into_bytes(), &res)?;
@@ -686,7 +689,7 @@ mod tests {
         let mut doc = pdf::open(&src, None).unwrap();
         let form: Map<String, Value> = serde_json::from_value(json!({ "name": "Ana Pop — Ștefănescu 東京", "agree": true, "pick": "b" })).unwrap();
         let mut font = PdfFont::for_texts(&["Ana Pop — Ștefănescu 東京", "Semnat"]).unwrap();
-        let font_id = doc.new_object_id();
+        let font_id = font::reserve(&mut doc);
         assert!(fill_form(&mut doc, &form, Some(&mut font), font_id));
         let edits = vec![
             json!({ "type": "text", "page": 1, "x": 0.1, "y": 0.5, "w": 0.3, "h": 0.05, "size": 0.02, "text": "Semnat", "color": "#1a3cc8" }),
@@ -697,8 +700,7 @@ mod tests {
         ];
         let req: Request = serde_json::from_value(json!({ "cmd": "run" })).unwrap();
         place_edits(&mut doc, &edits, Some(&mut font), font_id, &req).unwrap();
-        let dict = font.embed(&mut doc).unwrap();
-        doc.objects.insert(font_id, Object::Dictionary(dict));
+        font.embed(&mut doc, font_id).unwrap();
         let filled = dir.join("filled.pdf");
         pdf::save(&mut doc, &filled, false).unwrap();
 

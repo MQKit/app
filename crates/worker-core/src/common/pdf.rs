@@ -241,7 +241,11 @@ pub fn windows_reader(ctx: &crate::plugins::Ctx, f: &FileRef) -> Result<crate::c
     match crate::common::winrt::Pdf::open(f.input_path(), password) {
         Ok(p) => Ok(p),
         Err(first) => {
-            let Ok(mut doc) = open_file(f, ctx.req) else { return Err(first) };
+            let mut doc = match open_file(f, ctx.req) {
+                Ok(doc) => doc,
+                Err(e) if e.code == codes::WRONG_PASSWORD || e.code == codes::PASSWORD_REQUIRED => return Err(e),
+                Err(_) => return Err(first),
+            };
             if !doc.was_encrypted() {
                 return Err(first);
             }

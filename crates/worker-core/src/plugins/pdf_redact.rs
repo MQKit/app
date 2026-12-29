@@ -37,7 +37,7 @@ impl Plugin for PdfRedact {
             ],
             "groups": [ { "id": "find", "label": t("Ce caut singur", "What to find by itself"), "order": 1 } ],
             "fields": [
-                { "key": "terms", "type": "text", "default": "", "label": t("Cuvinte de acoperit", "Words to black out"),
+                { "key": "terms", "type": "text", "remember": false, "default": "", "label": t("Cuvinte de acoperit", "Words to black out"),
                   "placeholder": t("de exemplu Ana Popescu; Str. Lungă 12", "for example Ana Popescu; 12 Long St"),
                   "help": t("Despărțite prin punct și virgulă. Fără deosebire între litere mari și mici.", "Separated by semicolons. Capitals or not, both are found.") },
                 { "key": "emails", "type": "toggle", "default": true, "group": "find", "label": t("Adrese de e-mail", "E-mail addresses") },

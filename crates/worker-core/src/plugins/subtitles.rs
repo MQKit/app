@@ -3,6 +3,7 @@
 
 use super::video_compress::VIDEO_INPUTS;
 use super::{file_size, write_file, Analysis, Ctx, Plugin};
+use super::video_convert::{audio_fits, video_fits};
 use crate::common::ffmpeg;
 use contract::{opt, t, FileError, FileRef, Request};
 use serde_json::{json, Map, Value};
@@ -144,29 +145,66 @@ impl Plugin for Subtitles {
                 if ext_of(&sub) == "srt" {
                     text = tidy_srt(&text);
                 }
+                if !has_lines(&text) {
+                    return Err(FileError::new("not_subtitle"));
+                }
                 std::fs::write(&clean, text).map_err(super::io_err)?;
-                let duration = ffmpeg::probe(req, path).ok().and_then(|p| p.get("durationSec").and_then(Value::as_f64)).unwrap_or(0.0);
-                let vext = if ext == "mkv" || req.str_or("attachMode", "track") == "burn" { if ext == "mkv" { "mkv" } else { "mp4" } } else { "mp4" };
+                let info = ffmpeg::probe(req, path)?;
+                let duration = info.get("durationSec").and_then(Value::as_f64).unwrap_or(0.0);
+                let burn = req.str_or("attachMode", "track") == "burn";
+                let vcodec = info.get("video").and_then(|v| v["codec"].as_str()).unwrap_or("").to_string();
+                let sounds: Vec<String> = info.get("audioTracks").and_then(Value::as_array).into_iter().flatten().map(|t| t["codec"].as_str().unwrap_or("").to_string()).collect();
+                // Copied into an MP4 only what an MP4 can hold; old formats (WMV, FLV, OGV) go into an MKV.
+                let vext = if ext == "mkv" || (!burn && !(video_fits("mp4", &vcodec) && sounds.iter().all(|s| audio_fits("mp4", s)))) { "mkv" } else { "mp4" };
                 let out = dir.join(format!("result.{vext}"));
                 let mut a: Vec<String> = vec!["-i".into(), path.to_string_lossy().into_owned()];
-                if req.str_or("attachMode", "track") == "burn" {
+                if burn {
                     let size = req.f64_or("fontSize", 24.0) as i64;
                     let mut style = format!("FontName=Arial,FontSize={size},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Shadow=0");
                     if req.bool_or("box", false) {
                         style = format!("FontName=Arial,FontSize={size},PrimaryColour=&H00FFFFFF,BackColour=&H80000000,OutlineColour=&H80000000,BorderStyle=3,Outline=4,Shadow=0");
                     }
-                    a.extend(["-vf".into(), format!("subtitles='{}':force_style='{style}'", filter_path(&clean))]);
+                    let sdr = if ffmpeg::is_hdr(&info) { format!("{},", ffmpeg::to_sdr("yuv420p")) } else { String::new() };
+                    a.extend(["-vf".into(), format!("{sdr}subtitles='{}':force_style='{style}'", filter_path(&clean))]);
                     a.extend(["-map".into(), "0:v:0".into(), "-map".into(), "0:a?".into(), "-c:v".into(), "libx264".into(), "-crf".into(), "19".into(),
-                              "-preset".into(), "medium".into(), "-pix_fmt".into(), "yuv420p".into(), "-c:a".into(), "copy".into()]);
+                              "-preset".into(), "medium".into(), "-pix_fmt".into(), "yuv420p".into()]);
+                    if !sdr.is_empty() {
+                        a.extend(ffmpeg::sdr_tags());
+                    }
+                    for (i, s) in sounds.iter().enumerate() {
+                        if audio_fits(vext, s) {
+                            a.extend([format!("-c:a:{i}"), "copy".into()]);
+                        } else {
+                            a.extend([format!("-c:a:{i}"), "aac".into(), format!("-b:a:{i}"), "192k".into()]);
+                        }
+                    }
                 } else {
                     a.extend(["-i".into(), clean.to_string_lossy().into_owned()]);
-                    a.extend(["-map".into(), "0".into(), "-map".into(), "1:0".into(), "-c".into(), "copy".into()]);
-                    a.extend(["-c:s".into(), if vext == "mkv" { "srt".into() } else { "mov_text".into() }]);
+                    a.extend(["-map".into(), "0:v".into(), "-map".into(), "0:a?".into(), "-c".into(), "copy".into()]);
+                    // The subtitles it had stay, as they are where the format allows; the new one comes after.
+                    let mut n = 0;
+                    for s in info.get("subtitleTracks").and_then(Value::as_array).into_iter().flatten() {
+                        let codec = s["codec"].as_str().unwrap_or("");
+                        let text = matches!(codec, "subrip" | "ass" | "ssa" | "mov_text" | "webvtt" | "text");
+                        let to = match (vext, text) {
+                            ("mkv", _) if codec == "mov_text" => "srt",
+                            ("mkv", _) => "copy",
+                            (_, true) => "mov_text",
+                            _ => continue,
+                        };
+                        a.extend(["-map".into(), format!("0:s:{}", s["index"]), format!("-c:s:{n}"), to.into(), format!("-disposition:s:{n}"), "-default".into()]);
+                        n += 1;
+                    }
+                    if ext == "mkv" {
+                        a.extend(["-map".into(), "0:t?".into()]); // fonts
+                    }
+                    let own = if vext == "mp4" { "mov_text" } else if matches!(ext_of(&sub).as_str(), "ass" | "ssa") { "ass" } else { "srt" };
+                    a.extend(["-map".into(), "1:0".into(), format!("-c:s:{n}"), own.into()]);
                     let lang = match req.str_or("language", "auto") {
                         "auto" | "" => track_language(),
                         other => other,
                     };
-                    a.extend(["-metadata:s:s:0".into(), format!("language={lang}"), "-disposition:s:0".into(), "default".into()]);
+                    a.extend([format!("-metadata:s:s:{n}"), format!("language={lang}"), format!("-disposition:s:{n}"), "default".into()]);
                 }
                 if vext == "mp4" {
                     a.extend(["-movflags".into(), "+faststart".into()]);
@@ -183,6 +221,9 @@ impl Plugin for Subtitles {
                 let mut text = String::from_utf8(normalize(&raw, req.bool_or("fixCedilla", true))).unwrap_or_default();
                 if ext == "srt" {
                     text = tidy_srt(&text);
+                }
+                if !has_lines(&text) {
+                    return Err(FileError::new("not_subtitle"));
                 }
                 if op == "shift" {
                     text = shift(&text, req.f64_or("shiftMs", 0.0) as i64, &ext);
@@ -245,6 +286,10 @@ fn filter_path(p: &Path) -> String {
 /// and, if asked, the old cedilla forms ş ţ turned into ș ț where the text needs it.
 fn normalize(raw: &[u8], fix_cedilla: bool) -> Vec<u8> {
     let mut s = crate::common::text::decode(raw);
+    // Old Mac files end their lines with a lone carriage return.
+    if s.contains('\r') {
+        s = s.replace("\r\n", "\n").replace('\r', "\n");
+    }
     // UTF-8 that was saved again as Windows-1252 somewhere ("Ã©" for "é", "È›" for "ț"),
     // repaired line by line: a line is replaced only when undoing it gives valid, shorter UTF-8.
     if !s.is_ascii() {
@@ -389,32 +434,52 @@ fn shift(text: &str, ms: i64, ext: &str) -> String {
     out
 }
 
-/// "01:02:03,456", "01:02:03.456", "02:03.456" or ASS "1:02:03.45" → milliseconds.
+/// Whether the text has at least one subtitle in it.
+fn has_lines(text: &str) -> bool {
+    text.lines().any(|l| l.contains("-->") || l.starts_with("Dialogue:"))
+}
+
 /// An SRT as players expect it: numbered from 1, times as `00:00:01,500` (files often
-/// have dots, short milliseconds or no numbers, and FFmpeg refuses them).
+/// have dots, short milliseconds or no numbers, and FFmpeg refuses them). Text after an
+/// empty line inside a subtitle stays with it, without the empty line that would end it.
 fn tidy_srt(text: &str) -> String {
     let text = text.replace("\r\n", "\n");
-    let mut out = String::new();
-    let mut n = 0;
-    for block in text.split("\n\n").map(|b| b.trim_matches('\n')).filter(|b| !b.trim().is_empty()) {
-        let lines: Vec<&str> = block.lines().collect();
-        let Some(t) = lines.iter().position(|l| l.contains("-->")) else { continue };
-        let mut times = lines[t].splitn(2, "-->");
-        let (Some(a), Some(b)) = (times.next(), times.next()) else { continue };
+    let mut cues: Vec<(i64, i64, Vec<&str>)> = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let blank = |i: usize| lines.get(i).is_none_or(|l| l.trim().is_empty());
+    let number = |i: usize| !blank(i) && lines[i].trim().chars().all(|c| c.is_ascii_digit());
+    let times = |i: usize| -> Option<(i64, i64)> {
+        let (a, b) = lines.get(i)?.split_once("-->")?;
         // What follows the end time (VTT-style positions) is dropped: SRT has none.
-        let b = b.split_whitespace().next().unwrap_or("");
-        let (Some(start), Some(end)) = (parse_ts(a.trim()), parse_ts(b)) else { continue };
-        n += 1;
-        out.push_str(&format!("{n}\n{} --> {}\n", fmt_ts(start, false), fmt_ts(end, false)));
-        for l in &lines[t + 1..] {
+        Some((parse_ts(a.trim())?, parse_ts(b.split_whitespace().next().unwrap_or(""))?))
+    };
+    for i in 0..lines.len() {
+        if let Some((start, end)) = times(i) {
+            cues.push((start, end, Vec::new()));
+        } else if blank(i) {
+            continue;
+        } else if number(i) && (times(i + 1).is_some() || ((i == 0 || blank(i - 1)) && blank(i + 1) && (i + 1..lines.len()).find(|k| !blank(*k)).is_some_and(|k| times(k).is_some()))) {
+            continue; // the next subtitle's number
+        } else if let Some(c) = cues.last_mut() {
+            c.2.push(lines[i]);
+        }
+    }
+    if cues.is_empty() {
+        return text;
+    }
+    let mut out = String::new();
+    for (n, (start, end, lines)) in cues.iter().enumerate() {
+        out.push_str(&format!("{}\n{} --> {}\n", n + 1, fmt_ts(*start, false), fmt_ts(*end, false)));
+        for l in lines {
             out.push_str(l);
             out.push('\n');
         }
         out.push('\n');
     }
-    if n == 0 { text } else { out }
+    out
 }
 
+/// "01:02:03,456", "01:02:03.456", "02:03.456" or ASS "1:02:03.45" → milliseconds.
 fn parse_ts(s: &str) -> Option<i64> {
     let s = s.replace(',', ".");
     let parts: Vec<&str> = s.split(':').collect();
@@ -466,5 +531,8 @@ mod tests {
     fn srt_tidied() {
         let messy = "00:00:01.5 --> 00:00:02.500 X:10\nUnu\n\n\n7\n0:00:03,000 --> 0:00:04,000\nDoi\ndoi\n";
         assert_eq!(super::tidy_srt(messy), "1\n00:00:01,500 --> 00:00:02,500\nUnu\n\n2\n00:00:03,000 --> 00:00:04,000\nDoi\ndoi\n\n");
+        // Text after an empty line stays; numbers standing apart from their times go.
+        let gap = "1\n00:00:01,000 --> 00:00:02,000\nUnu\n\ncontinuare\n\n2\n\n00:00:03,000 --> 00:00:04,000\n42\n";
+        assert_eq!(super::tidy_srt(gap), "1\n00:00:01,000 --> 00:00:02,000\nUnu\ncontinuare\n\n2\n00:00:03,000 --> 00:00:04,000\n42\n\n");
     }
 }

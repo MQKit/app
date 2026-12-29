@@ -205,10 +205,11 @@ namespace OfficeWorker
             try
             {
                 job.SetProgress(0.05, "open", 1, 2);
+                string openPath = Analyzer.Ext(f.Path) == "txt" ? Utf8Copy(job, f) : f.Path;
                 job.BeginOp("open");
                 try
                 {
-                    doc = word.Open(f.Path, f.Password, false);
+                    doc = word.Open(openPath, f.Password, false);
                 }
                 catch (Exception ex)
                 {
@@ -543,6 +544,28 @@ namespace OfficeWorker
                 return best;
             }
             catch { return 0; }
+        }
+
+        /// <summary>Word guesses the encoding of a text file from its contents and gets short ones
+        /// wrong: text without a byte order mark is opened from a UTF-8 copy that has one.</summary>
+        private static string Utf8Copy(RunJob job, FileItem f)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(job.WorkDir) || new FileInfo(f.Path).Length > 64L << 20) return f.Path;
+                string text = TextEncoding.Decode(File.ReadAllBytes(f.Path));
+                if (text == null) return f.Path;
+                string dir = Path.Combine(job.WorkDir, f.Id);
+                Directory.CreateDirectory(dir);
+                string copy = Path.Combine(dir, "text.txt");
+                File.WriteAllText(copy, text, new System.Text.UTF8Encoding(true));
+                return copy;
+            }
+            catch (Exception ex)
+            {
+                Log.Info("utf-8 copy: " + ex.Message);
+                return f.Path;
+            }
         }
 
         // ------------------------------------------------------------ pdf-to-word

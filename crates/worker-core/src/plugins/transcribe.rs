@@ -180,6 +180,10 @@ fn transcribe(ctx: &Ctx, f: &FileRef, whisper: &mut Option<whisper::Whisper>) ->
     ctx.progress(&f.id, 0.0, "read", 1, 3);
     let audio = samples(ctx, path)?;
     ctx.check_cancel()?;
+    // Whisper makes up words ("Thank you.") for complete silence.
+    if audio.iter().all(|x| x.abs() < 0.001) {
+        return Err(FileError::new("no_speech"));
+    }
     if whisper.is_none() {
         ctx.progress(&f.id, 0.03, "model", 1, 3);
         let m = model(req);

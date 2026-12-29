@@ -124,8 +124,10 @@ impl Plugin for PdfSplit {
         for p in &ids {
             pdf::materialize_inherited(&mut doc, *p);
         }
-        let pieces = plan(ctx, &doc, &ids, total)?;
-        if pieces.is_empty() || pieces.iter().all(|p| p.pages.is_empty()) {
+        let mut pieces = plan(ctx, &doc, &ids, total)?;
+        // A one-page file has no even pages: no file for them.
+        pieces.retain(|p| !p.pages.is_empty());
+        if pieces.is_empty() {
             return Err(FileError::new("empty_selection"));
         }
         let keep_info = ctx.req.bool_or("keepInfo", true);

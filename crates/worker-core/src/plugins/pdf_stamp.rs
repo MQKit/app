@@ -2,7 +2,7 @@
 //! drawn with a Windows font that has its letters, embedding only the glyphs used.
 
 use super::{file_size, Analysis, Ctx, Plugin};
-use crate::common::{font::PdfFont, img, pdf};
+use crate::common::{font::{self, PdfFont}, img, pdf};
 use contract::{codes, opt, pages, t, FileError, FileRef, Request};
 use lopdf::{dictionary, Document, Object, ObjectId};
 use serde_json::{json, Value};
@@ -110,7 +110,8 @@ impl Plugin for PdfStamp {
         } else {
             None
         };
-        let font_id = doc.new_object_id();
+        let font_id = font::reserve(&mut doc);
+        let fonts = font.as_ref().map(|f| f.resources("FSTAMP", font_id)).unwrap_or_default();
         let opacity = (req.f64_or("opacity", 20.0) / 100.0).clamp(0.05, 1.0);
         let gs = doc.add_object(dictionary! { "Type" => "ExtGState", "ca" => opacity as f32, "CA" => opacity as f32 });
         let color = img::parse_color(req.str_or("color", "#c0392b"));
@@ -123,9 +124,7 @@ impl Plugin for PdfStamp {
             let (w, h) = pdf::displayed_size(&doc, page);
             let mut s = format!("q {}\n", pdf::display_cm(&doc, page));
             let mut res: Vec<(&str, &str, Object)> = vec![("ExtGState", "GSTAMP", gs.into())];
-            if font.is_some() {
-                res.push(("Font", "FSTAMP", font_id.into()));
-            }
+            res.extend(fonts.iter().map(|(name, id)| ("Font", name.as_str(), (*id).into())));
             if let (Some(font), "numbers") = (font.as_mut(), kind) {
                 let run = font.shape(&label(*p));
                 let size = req.f64_or("fontSize", 11.0);
@@ -143,7 +142,7 @@ impl Plugin for PdfStamp {
                     "topRight" => (w - m - tw, h - m - size),
                     _ => ((w - tw) / 2.0, m * 0.8),
                 };
-                s.push_str(&format!("BT /FSTAMP {size:.2} Tf {rgb} rg 1 0 0 1 {x:.2} {y:.2} Tm {} ET\n", run.op()));
+                s.push_str(&format!("BT /FSTAMP {size:.2} Tf {rgb} rg 1 0 0 1 {x:.2} {y:.2} Tm {} ET\n", run.op("FSTAMP", size)));
             } else if let Some((img_id, iw, ih)) = image {
                 res.push(("XObject", "IMSTAMP", img_id.into()));
                 let place = |cx: f64, cy: f64, dw: f64| {
@@ -180,7 +179,7 @@ impl Plugin for PdfStamp {
                         while y < h * 1.1 {
                             let mut x = -w * 0.2;
                             while x < w * 1.1 {
-                                s.push_str(&format!("BT /FSTAMP {size:.2} Tf {c:.4} {sn:.4} {:.4} {c:.4} {x:.2} {y:.2} Tm {} ET\n", -sn, run.op()));
+                                s.push_str(&format!("BT /FSTAMP {size:.2} Tf {c:.4} {sn:.4} {:.4} {c:.4} {x:.2} {y:.2} Tm {} ET\n", -sn, run.op("FSTAMP", size)));
                                 x += tw + size * 2.0;
                             }
                             y += size * 4.0;
@@ -189,7 +188,7 @@ impl Plugin for PdfStamp {
                     "bottomRight" => {
                         let size = 14.0;
                         let tw = run.width * size;
-                        s.push_str(&format!("BT /FSTAMP {size} Tf 1 0 0 1 {:.2} 24 Tm {} ET\n", w - tw - 28.0, run.op()));
+                        s.push_str(&format!("BT /FSTAMP {size} Tf 1 0 0 1 {:.2} 24 Tm {} ET\n", w - tw - 28.0, run.op("FSTAMP", size)));
                     }
                     layout => {
                         let angle = if layout == "center" { 0.0 } else { diag };
@@ -200,7 +199,7 @@ impl Plugin for PdfStamp {
                         // Centered: start half the text back along the angle, and down by a third of the height.
                         let x = w / 2.0 - c * tw / 2.0 + sn * size * 0.35;
                         let y = h / 2.0 - sn * tw / 2.0 - c * size * 0.35;
-                        s.push_str(&format!("BT /FSTAMP {size:.2} Tf {c:.4} {sn:.4} {:.4} {c:.4} {x:.2} {y:.2} Tm {} ET\n", -sn, run.op()));
+                        s.push_str(&format!("BT /FSTAMP {size:.2} Tf {c:.4} {sn:.4} {:.4} {c:.4} {x:.2} {y:.2} Tm {} ET\n", -sn, run.op("FSTAMP", size)));
                     }
                 }
             }
@@ -208,8 +207,7 @@ impl Plugin for PdfStamp {
             pdf::append_content(&mut doc, page, s.into_bytes(), &res)?;
         }
         if let Some(font) = &font {
-            let dict = font.embed(&mut doc)?;
-            doc.objects.insert(font_id, Object::Dictionary(dict));
+            font.embed(&mut doc, font_id)?;
         }
         let out = ctx.file_dir(&f.id)?.join("result.pdf");
         pdf::save(&mut doc, &out, false)?;

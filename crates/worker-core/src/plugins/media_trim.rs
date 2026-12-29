@@ -179,6 +179,8 @@ fn codecs(ext: &str, video: bool, audio: bool, info: &serde_json::Map<String, Va
             "webm" => sv(&["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-row-mt", "1"]),
             "avi" => sv(&["-c:v", "mpeg4", "-vtag", "xvid", "-q:v", "3"]),
             "wmv" | "asf" => sv(&["-c:v", "wmv2", "-q:v", "3"]),
+            "mpg" | "mpeg" | "vob" => sv(&["-c:v", "mpeg2video", "-q:v", "3", "-maxrate", "20M", "-bufsize", "4M", "-pix_fmt", "yuv420p"]),
+            "ogv" => sv(&["-c:v", "libtheora", "-q:v", "8", "-pix_fmt", "yuv420p"]),
             _ => sv(&["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]),
         });
     }
@@ -188,7 +190,8 @@ fn codecs(ext: &str, video: bool, audio: bool, info: &serde_json::Map<String, Va
             "wav" => sv(&["-c:a", if deep { "pcm_s24le" } else { "pcm_s16le" }]),
             "aiff" => sv(&["-c:a", if deep { "pcm_s24be" } else { "pcm_s16be" }]),
             "flac" => sv(&["-c:a", "flac", "-sample_fmt", if deep { "s32" } else { "s16" }]),
-            "ogg" => sv(&["-c:a", "libvorbis", "-q:a", "6"]),
+            "mpg" | "mpeg" | "vob" => sv(&["-c:a", "mp2", "-b:a", "256k", "-ac", "2"]),
+            "ogg" | "oga" | "ogv" => sv(&["-c:a", "libvorbis", "-q:a", "6"]),
             "opus" | "webm" => sv(&["-c:a", "libopus", "-b:a", "128k"]),
             "wma" | "wmv" | "asf" => sv(&["-c:a", "wmav2", "-b:a", "192k"]),
             _ => sv(&["-c:a", "aac", "-b:a", "192k"]),

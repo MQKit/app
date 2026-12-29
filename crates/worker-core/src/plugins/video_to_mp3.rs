@@ -2,7 +2,7 @@
 //! so it does not depend on the H.264/HEVC decision.
 
 use super::{file_size, Analysis, Ctx, Plugin};
-use crate::common::ffmpeg;
+use crate::common::{audio, ffmpeg};
 use contract::{codes, opt, t, FileError, FileRef, Request};
 use serde_json::{json, Value};
 
@@ -133,22 +133,36 @@ impl Plugin for VideoToMp3 {
         if ctx.req.bool_or("normalize", false) {
             filters.push("loudnorm=I=-16:TP=-1.5:LRA=11".to_string());
         }
+        let chosen = info.get("audioTracks").and_then(|a| a.get(track as usize)).cloned().unwrap_or(Value::Null);
+        let mono = ctx.req.bool_or("mono", false);
+        let channels = if mono { 1 } else { chosen["channels"].as_i64().filter(|c| *c > 0).unwrap_or(2) };
+        if mono {
+            args.extend(["-ac".into(), "1".into()]);
+        } else if format == "opus" && channels > 2 {
+            // Opus carries surround only in its standard layouts (5.1, 7.1).
+            filters.push(format!("aformat=channel_layouts={}", if channels > 6 { "7.1" } else { "5.1" }));
+        }
+        // The track's own rate: leveling works at 192 kHz and would leave the file so.
+        let src_rate = chosen["sampleRate"].as_i64().filter(|r| *r > 0).unwrap_or(48000);
+        let rate = audio::rate_for(format, src_rate);
+        if ctx.req.bool_or("normalize", false) || rate != src_rate {
+            args.extend(["-ar".into(), rate.to_string()]);
+        }
         if !filters.is_empty() {
             args.extend(["-af".into(), filters.join(",")]);
         }
-        if ctx.req.bool_or("mono", false) {
-            args.extend(["-ac".into(), "1".into()]);
-        }
         let codec: Vec<String> = match format {
-            "mp3" => vec!["-c:a".into(), "libmp3lame".into(), "-b:a".into(), format!("{kbps}k"), "-id3v2_version".into(), "3".into()],
-            "m4a" => vec!["-c:a".into(), "aac".into(), "-b:a".into(), format!("{kbps}k"), "-movflags".into(), "+faststart".into()],
+            "mp3" | "m4a" | "ogg" | "opus" => audio::lossy(format, kbps, channels, rate),
             "wav" => vec!["-c:a".into(), "pcm_s16le".into()],
             "flac" => vec!["-c:a".into(), "flac".into()],
-            "ogg" => vec!["-c:a".into(), "libvorbis".into(), "-b:a".into(), format!("{kbps}k")],
-            "opus" => vec!["-c:a".into(), "libopus".into(), "-b:a".into(), format!("{}k", kbps.min(256))],
             other => return Err(FileError::with(codes::INVALID_OPTIONS, json!({ "format": other }))),
         };
         args.extend(codec);
+        match format {
+            "mp3" => args.extend(["-id3v2_version".into(), "3".into()]),
+            "m4a" => args.extend(["-movflags".into(), "+faststart".into()]),
+            _ => {}
+        }
         args.push(out.to_string_lossy().into_owned());
         ctx.progress(&f.id, 0.0, "encode", 1, 1);
         ffmpeg::run(ctx, &f.id, &args, end - start, 1, 1)?;

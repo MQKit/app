@@ -129,7 +129,7 @@ impl Plugin for VideoCrop {
             return Err(FileError::new("no_video"));
         }
         let duration = info.get("durationSec").and_then(Value::as_f64).unwrap_or(0.0);
-        let (start, end) = trim(req, duration);
+        let (start, end) = super::video_compress::valid_trim(req, duration)?;
         let plan = Plan::of(req, &Source::of(&info));
         let speed = req.f64_or("speed", 1.0).clamp(0.25, 4.0);
         let hdr = ffmpeg::is_hdr(&info);

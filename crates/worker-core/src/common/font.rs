@@ -3,7 +3,7 @@
 //! (joined letters, right-to-left, marks) and only the glyphs used are embedded.
 
 use contract::{codes, FileError};
-use lopdf::{dictionary, Document, Object, Stream};
+use lopdf::{dictionary, Document, Object, ObjectId, Stream};
 use resvg::usvg::fontdb;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +30,14 @@ const PREFERRED: &[&str] = &[
     "Segoe UI Historic", "Ebrima", "Gadugi", "Myanmar Text", "Khmer UI", "Lao UI", "Javanese Text", "Mongolian Baiti", "Segoe UI Symbol",
 ];
 
+/// Where a font and its backup are stored in a PDF.
+pub type FontIds = (ObjectId, ObjectId);
+
+/// Ids for a font placed later, once the text drawn with it is known.
+pub fn reserve(doc: &mut Document) -> FontIds {
+    (doc.new_object_id(), doc.new_object_id())
+}
+
 /// A TrueType font being placed in a PDF: shaped runs of text, and the glyphs used.
 pub struct PdfFont {
     font: harfrust::Font,
@@ -43,24 +51,51 @@ pub struct PdfFont {
     long_metrics: u16,
     /// Glyph → the text it stands for (for copying and searching).
     used: BTreeMap<u16, String>,
+    /// The font for the letters this one lacks (emoji beside Latin text).
+    backup: Option<Box<PdfFont>>,
 }
 
-/// Shaped text: the operators that show it, and its width at size 1.
+/// Shaped text: the operators that show it (each part in the font or in its backup),
+/// and its width at size 1.
 pub struct Run {
-    ops: String,
+    parts: Vec<(bool, String)>,
     pub width: f64,
 }
 
 impl Run {
-    /// The text-showing operators (inside BT … ET, after Tf and Tm).
-    pub fn op(&self) -> &str {
-        &self.ops
+    /// The text-showing operators (inside BT … ET, after Tf and Tm). `font` is the font's
+    /// name in the page's resources and `size` the size set: parts in the backup font
+    /// (named `font` + "B") switch to it and back.
+    pub fn op(&self, font: &str, size: f64) -> String {
+        let mut out = String::new();
+        for (backup, ops) in &self.parts {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            if *backup {
+                out.push_str(&format!("/{font}B {size:.2} Tf {ops} /{font} {size:.2} Tf"));
+            } else {
+                out.push_str(ops);
+            }
+        }
+        out
     }
+}
+
+/// Emoji and pictographs: they don't choose the font of the letters around them.
+fn pictograph(c: char) -> bool {
+    matches!(c as u32, 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x1F000..=0x1FAFF)
+}
+
+/// Joiners, variation selectors and emoji skin tones: they go with the letter before them.
+fn joins_previous(c: char) -> bool {
+    matches!(c as u32, 0x200C..=0x200D | 0xFE00..=0xFE0F | 0x20E3 | 0x1F3FB..=0x1F3FF)
 }
 
 /// One shaped glyph: its cluster (the letters it belongs to), and how it is placed.
 struct Placed {
     gid: u16,
+    backup: bool,
     cluster: usize,
     text: String,
     /// TJ adjustments before and after the glyph, in 1/1000 of the size.
@@ -69,13 +104,26 @@ struct Placed {
 }
 
 impl PdfFont {
-    /// The first font that has every letter of `texts` (or, failing that, the most).
+    /// The first font that has every letter of `texts` (or, failing that, the most), with a
+    /// second one for the letters it lacks.
     pub fn for_texts(texts: &[&str]) -> Result<PdfFont, FileError> {
+        let all: BTreeSet<char> = texts.iter().flat_map(|t| t.chars()).filter(|c| !c.is_whitespace() && !c.is_control() && !joins_previous(*c)).collect();
+        let letters: BTreeSet<char> = all.iter().copied().filter(|c| !pictograph(*c)).collect();
+        let mut font = PdfFont::best(if letters.is_empty() { &all } else { &letters }, PREFERRED)?;
+        let missing: BTreeSet<char> = all.into_iter().filter(|c| !font.has(*c)).collect();
+        if !missing.is_empty() {
+            let first: Vec<&str> = ["Segoe UI Emoji", "Segoe UI Symbol"].iter().chain(PREFERRED).copied().collect();
+            font.backup = PdfFont::best(&missing, &first).ok().filter(|b| missing.iter().any(|c| b.has(*c))).map(Box::new);
+        }
+        Ok(font)
+    }
+
+    /// The font with the most of the letters `wanted`, looking at the families `first` first.
+    fn best(wanted: &BTreeSet<char>, first: &[&str]) -> Result<PdfFont, FileError> {
         let db = system();
-        let wanted: BTreeSet<char> = texts.iter().flat_map(|t| t.chars()).filter(|c| !c.is_whitespace() && !c.is_control()).collect();
         let regular = |f: &&fontdb::FaceInfo| f.style == fontdb::Style::Normal && f.weight == fontdb::Weight::NORMAL;
         let mut order: Vec<fontdb::ID> = Vec::new();
-        for family in PREFERRED {
+        for family in first {
             order.extend(db.faces().filter(regular).filter(|f| f.families.iter().any(|(n, _)| n == family)).map(|f| f.id));
         }
         let rest: Vec<fontdb::ID> = db.faces().filter(regular).map(|f| f.id).filter(|id| !order.contains(id)).collect();
@@ -92,6 +140,24 @@ impl PdfFont {
             }
         }
         best.map(|(_, f)| f).ok_or_else(|| FileError::with(codes::ENGINE_FAILED, json!({ "component": "fonts" })))
+    }
+
+    /// `text` cut where the font changes: (in the backup font?, start, end).
+    fn segments(&self, text: &str) -> Vec<(bool, usize, usize)> {
+        let mut out: Vec<(bool, usize, usize)> = Vec::new();
+        for (i, c) in text.char_indices() {
+            let end = i + c.len_utf8();
+            let backup = match (&self.backup, out.last()) {
+                (Some(_), Some(last)) if joins_previous(c) => last.0,
+                (Some(b), _) => !c.is_whitespace() && !self.has(c) && b.has(c),
+                (None, _) => false,
+            };
+            match out.last_mut() {
+                Some(last) if last.0 == backup => last.2 = end,
+                _ => out.push((backup, i, end)),
+            }
+        }
+        out
     }
 
     /// A TrueType face that may be embedded (outlines in `glyf`, embedding allowed).
@@ -117,7 +183,7 @@ impl PdfFont {
         let tag: String = (0..6).map(|_| { let c = (b'A' + (h % 26) as u8) as char; h /= 26; c }).collect();
         let name = format!("{tag}+Font");
         let font = harfrust::Font::new(data.clone(), index)?;
-        Some(PdfFont { font, data, sfnt, upem, name, hmtx, long_metrics, used: BTreeMap::new() })
+        Some(PdfFont { font, data, sfnt, upem, name, hmtx, long_metrics, used: BTreeMap::new(), backup: None })
     }
 
     fn has(&self, c: char) -> bool {
@@ -130,7 +196,7 @@ impl PdfFont {
     /// the way browsers write PDFs.
     pub fn shape(&mut self, text: &str) -> Run {
         let (placed, width) = self.layout(text);
-        let mut ops = String::new();
+        let mut parts: Vec<(bool, String)> = Vec::new();
         let mut open = false;
         let mut i = 0;
         while i < placed.len() {
@@ -139,8 +205,21 @@ impl PdfFont {
                 j += 1;
             }
             let group = &placed[i..j];
+            let backup = group[0].backup;
+            if parts.last().is_none_or(|(b, _)| *b != backup) {
+                if let Some((_, ops)) = parts.last_mut().filter(|_| open) {
+                    ops.push_str("] TJ");
+                }
+                open = false;
+                parts.push((backup, String::new()));
+            }
+            let used = match self.backup.as_deref_mut().filter(|_| backup) {
+                Some(b) => &mut b.used,
+                None => &mut self.used,
+            };
+            let Some((_, ops)) = parts.last_mut() else { break };
             let plain = group.len() == 1 && {
-                let entry = self.used.entry(group[0].gid).or_default();
+                let entry = used.entry(group[0].gid).or_default();
                 if entry.is_empty() {
                     *entry = group[0].text.clone();
                 }
@@ -155,7 +234,7 @@ impl PdfFont {
                 ops.push_str(&glyphs);
             } else {
                 for g in group {
-                    self.used.entry(g.gid).or_default();
+                    used.entry(g.gid).or_default();
                 }
                 if open {
                     ops.push_str("] TJ ");
@@ -166,10 +245,10 @@ impl PdfFont {
             }
             i = j;
         }
-        if open {
+        if let Some((_, ops)) = parts.last_mut().filter(|_| open) {
             ops.push_str("] TJ");
         }
-        Run { ops, width }
+        Run { parts, width }
     }
 
     /// Glyphs in visual order (right-to-left runs reversed, letters joined), and the width.
@@ -178,38 +257,51 @@ impl PdfFont {
         let mut width = 0.0;
         let mut placed = Vec::new();
         let shaper = harfrust::ShaperFont::new(&self.font);
-        let k = 1000.0 / self.upem;
+        let backup_shaper = self.backup.as_deref().map(|b| (b, harfrust::ShaperFont::new(&b.font)));
         for para in &bidi.paragraphs {
             let (levels, runs) = bidi.visual_runs(para, para.range.clone());
             for run in runs {
-                let sub = &text[run.clone()];
-                if sub.is_empty() {
+                if text[run.clone()].is_empty() {
                     continue;
                 }
                 let ltr = levels[run.start].is_ltr();
-                let mut buf = harfrust::Buffer::new();
-                buf.push_str(sub);
-                buf.set_direction(if ltr { harfrust::Direction::LeftToRight } else { harfrust::Direction::RightToLeft });
-                buf.guess_segment_properties();
-                if harfrust::shape(&shaper, &mut buf, harfrust::ShapeOptions::new()).is_err() {
-                    continue;
+                let mut segments = self.segments(&text[run.clone()]);
+                if !ltr {
+                    segments.reverse();
                 }
-                let (infos, pos) = (buf.glyph_infos(), buf.glyph_positions());
-                for i in 0..infos.len() {
-                    let gid = infos[i].glyph_id as u16;
-                    let start = infos[i].cluster as usize;
-                    // A cluster's letters end where the next cluster (in logical order) starts.
-                    let end = infos.iter().map(|g| g.cluster as usize).filter(|c| *c > start).min().unwrap_or(sub.len());
-                    let (adv, dx) = (pos[i].x_advance as f64, pos[i].x_offset as f64);
-                    // A TJ number moves what follows left by n/1000 of the size.
-                    placed.push(Placed {
-                        gid,
-                        cluster: run.start + start,
-                        text: sub.get(start..end).unwrap_or("").to_string(),
-                        before: -dx * k,
-                        after: (self.advance(gid) - adv + dx) * k,
-                    });
-                    width += adv / self.upem;
+                for (backup, from, to) in segments {
+                    let base = run.start + from;
+                    let sub = &text[base..run.start + to];
+                    let (font, shaper) = match &backup_shaper {
+                        Some((b, s)) if backup => (*b, s),
+                        _ => (self, &shaper),
+                    };
+                    let k = 1000.0 / font.upem;
+                    let mut buf = harfrust::Buffer::new();
+                    buf.push_str(sub);
+                    buf.set_direction(if ltr { harfrust::Direction::LeftToRight } else { harfrust::Direction::RightToLeft });
+                    buf.guess_segment_properties();
+                    if harfrust::shape(shaper, &mut buf, harfrust::ShapeOptions::new()).is_err() {
+                        continue;
+                    }
+                    let (infos, pos) = (buf.glyph_infos(), buf.glyph_positions());
+                    for i in 0..infos.len() {
+                        let gid = infos[i].glyph_id as u16;
+                        let start = infos[i].cluster as usize;
+                        // A cluster's letters end where the next cluster (in logical order) starts.
+                        let end = infos.iter().map(|g| g.cluster as usize).filter(|c| *c > start).min().unwrap_or(sub.len());
+                        let (adv, dx) = (pos[i].x_advance as f64, pos[i].x_offset as f64);
+                        // A TJ number moves what follows left by n/1000 of the size.
+                        placed.push(Placed {
+                            gid,
+                            backup,
+                            cluster: base + start,
+                            text: sub.get(start..end).unwrap_or("").to_string(),
+                            before: -dx * k,
+                            after: (font.advance(gid) - adv + dx) * k,
+                        });
+                        width += adv / font.upem;
+                    }
                 }
             }
         }
@@ -222,9 +314,30 @@ impl PdfFont {
         be16(&self.data, self.hmtx + i * 4).unwrap_or(0) as f64
     }
 
+    /// The entries for a page's font resources: the font under `name`, and its backup.
+    /// Both ids are reserved before the text is laid out ([`reserve`]).
+    pub fn resources(&self, name: &str, ids: FontIds) -> Vec<(String, ObjectId)> {
+        let mut out = vec![(name.to_string(), ids.0)];
+        if self.backup.is_some() {
+            out.push((format!("{name}B"), ids.1));
+        }
+        out
+    }
+
+    /// Stores the font (and its backup) in `doc` under the ids reserved for it.
+    pub fn embed(&self, doc: &mut Document, ids: FontIds) -> Result<(), FileError> {
+        let dict = self.dictionary(doc)?;
+        doc.objects.insert(ids.0, Object::Dictionary(dict));
+        if let Some(b) = &self.backup {
+            let dict = b.dictionary(doc)?;
+            doc.objects.insert(ids.1, Object::Dictionary(dict));
+        }
+        Ok(())
+    }
+
     /// Adds the font's parts (only the glyphs used) to `doc` and returns the Type0 font
-    /// dictionary, to store under an id reserved before the text was laid out.
-    pub fn embed(&self, doc: &mut Document) -> Result<lopdf::Dictionary, FileError> {
+    /// dictionary.
+    fn dictionary(&self, doc: &mut Document) -> Result<lopdf::Dictionary, FileError> {
         let file = self.subset().ok_or_else(|| FileError::with(codes::ENGINE_FAILED, json!({ "component": "fonts" })))?;
         let len = file.len() as i64;
         let mut stream = Stream::new(dictionary! { "Length1" => len }, file);

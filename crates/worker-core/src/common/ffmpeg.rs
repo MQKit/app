@@ -67,7 +67,11 @@ pub fn probe(req: &Request, input: &Path) -> Result<Map<String, Value>, FileErro
     let v: Value = serde_json::from_slice(&stdout).map_err(FileError::engine)?;
     let streams = v["streams"].as_array().cloned().unwrap_or_default();
     let mut p = Map::new();
-    let dur = v["format"]["duration"].as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    let mut dur = v["format"]["duration"].as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    // Recordings made in a browser don't say how long they are: read through once.
+    if dur <= 0.0 && matches!(v["format"]["format_name"].as_str(), Some(n) if n.contains("matroska") || n.contains("webm") || n.contains("flv")) {
+        dur = measured_duration(req, input).unwrap_or(0.0);
+    }
     p.insert("durationSec".into(), json!((dur * 1000.0).round() / 1000.0));
     let video: Vec<&Value> = streams
         .iter()
@@ -138,11 +142,46 @@ pub fn probe(req: &Request, input: &Path) -> Result<Map<String, Value>, FileErro
         .map(|(i, s)| json!({ "index": i, "codec": s["codec_name"], "language": s["tags"]["language"] }))
         .collect();
     p.insert("subtitleTracks".into(), json!(subs));
+    let fonts: Vec<Value> = streams
+        .iter()
+        .filter(|s| s["codec_type"] == "attachment")
+        .enumerate()
+        .filter(|(_, s)| {
+            let (mime, name) = (s["tags"]["mimetype"].as_str().unwrap_or("").to_lowercase(), s["tags"]["filename"].as_str().unwrap_or("").to_lowercase());
+            mime.contains("font") || mime.contains("truetype") || mime.contains("opentype") || [".ttf", ".otf", ".ttc"].iter().any(|e| name.ends_with(e))
+        })
+        .map(|(i, s)| json!({ "index": i, "filename": s["tags"]["filename"], "mimetype": s["tags"]["mimetype"] }))
+        .collect();
+    if !fonts.is_empty() {
+        p.insert("fonts".into(), json!(fonts));
+    }
     if let Some(br) = v["format"]["bit_rate"].as_str().and_then(|s| s.parse::<f64>().ok()) {
         p.insert("bitRate".into(), json!(br.round()));
     }
     p.insert("hasAttachedPic".into(), json!(streams.iter().any(|s| s["disposition"]["attached_pic"].as_i64() == Some(1))));
     Ok(p)
+}
+
+/// The length of a file whose header doesn't tell it, from the times of its packets.
+fn measured_duration(req: &Request, input: &Path) -> Option<f64> {
+    let mut child = command(&exe(req, "ffprobe").ok()?)
+        .args(["-v", "error", "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0"])
+        .arg(input)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let (_, stdout, _) = crate::common::proc::output(&mut child, "ffprobe", Duration::from_secs(300)).ok()?;
+    let (mut first, mut last) = (f64::MAX, 0.0f64);
+    for line in String::from_utf8_lossy(&stdout).lines() {
+        let mut parts = line.split(',').map(|x| x.trim().parse::<f64>().ok());
+        if let Some(Some(at)) = parts.next() {
+            first = first.min(at);
+            last = last.max(at + parts.next().flatten().unwrap_or(0.0));
+        }
+    }
+    (last > first).then_some(last - first)
 }
 
 /// Runs ffmpeg with `args` (input/output included), reporting progress for `file`

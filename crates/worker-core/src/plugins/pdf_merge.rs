@@ -43,8 +43,6 @@ impl Plugin for PdfMerge {
                   "label": t("Fără titlu și autor în fișierul nou", "No title and author in the new file") }
             ],
             "rules": [
-                { "id": "forms_lost", "when": { "file": "hasForms", "eq": true }, "severity": "warning",
-                  "message": t("Câmpurile de formular nu vor mai putea fi completate în fișierul unit.", "Form fields won't be fillable in the merged file.") },
                 { "id": "signature_lost", "when": { "file": "isSigned", "eq": true }, "severity": "confirm",
                   "message": t("Semnăturile digitale nu vor fi valide în fișierul unit.", "Digital signatures won't be valid in the merged file.") }
             ],
@@ -88,6 +86,8 @@ fn merge(ctx: &Ctx, files: &[FileRef]) -> Result<Value, FileError> {
     let mut all_pages: Vec<ObjectId> = Vec::new();
     let mut objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
     let mut in_bytes = 0u64;
+    let mut form = Form::default();
+    let mut layers = Layers::default();
 
     for (i, f) in files.iter().enumerate() {
         ctx.check_cancel()?;
@@ -131,6 +131,9 @@ fn merge(ctx: &Ctx, files: &[FileRef]) -> Result<Value, FileError> {
         if let Some(fp) = first {
             marks.push((fp, file_title(f), own));
         }
+        let kept: Vec<ObjectId> = used.into_iter().collect();
+        form.add(&mut doc, &kept, i);
+        layers.add(&doc);
         // Keep everything except the source catalog and page tree nodes.
         let catalog = doc.trailer.get(b"Root").and_then(Object::as_reference).ok();
         for (id, obj) in doc.objects.into_iter() {
@@ -168,6 +171,12 @@ fn merge(ctx: &Ctx, files: &[FileRef]) -> Result<Value, FileError> {
     let catalog_id: ObjectId = (next_id, 0);
     next_id += 1;
     let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => pages_id };
+    if let Some(f) = form.finish() {
+        catalog.set("AcroForm", f);
+    }
+    if let Some(l) = layers.finish() {
+        catalog.set("OCProperties", l);
+    }
 
     if ctx.req.str_or("bookmarks", "perFile") == "perFile" && !marks.is_empty() {
         let outlines_id: ObjectId = (next_id, 0);
@@ -241,6 +250,177 @@ fn merge(ctx: &Ctx, files: &[FileRef]) -> Result<Value, FileError> {
     ctx.progress("*", 1.0, "restructure", 2, 2);
     ctx.emit_output("*", &path, "pdf", json!({ "pages": all_pages.len(), "files": files.len() }), in_bytes);
     Ok(Value::Null)
+}
+
+/// The fillable forms of all the files as one.
+#[derive(Default)]
+struct Form {
+    fields: Vec<Object>,
+    names: std::collections::HashSet<Vec<u8>>,
+    resources: lopdf::Dictionary,
+    look: Option<Object>,
+    order: Vec<Object>,
+    needs_look: bool,
+}
+
+impl Form {
+    /// The fields with a box on the pages kept. Two files made from the same form have
+    /// fields of the same name, which a reader would fill together: the later ones get
+    /// a name of their own.
+    fn add(&mut self, doc: &mut Document, pages: &[ObjectId], file: usize) {
+        let Some(form) = doc.catalog().ok().and_then(|c| c.get(b"AcroForm").ok()).and_then(|o| doc.dereference(o).ok()).and_then(|(_, o)| o.as_dict().ok()).cloned() else { return };
+        let list = |doc: &Document, o: Option<&Object>| -> Vec<Object> {
+            o.and_then(|o| doc.dereference(o).ok()).and_then(|(_, o)| o.as_array().ok()).cloned().unwrap_or_default()
+        };
+        let boxes: std::collections::HashSet<ObjectId> = pages
+            .iter()
+            .filter_map(|p| doc.get_dictionary(*p).ok())
+            .flat_map(|d| list(doc, d.get(b"Annots").ok()))
+            .filter_map(|a| a.as_reference().ok())
+            .collect();
+        let look = form.get(b"DA").ok().and_then(|o| doc.dereference(o).ok()).map(|(_, o)| o.clone());
+        let before = self.fields.len();
+        for f in list(doc, form.get(b"Fields").ok()) {
+            let Ok(id) = f.as_reference() else { continue };
+            if !keep_field(doc, id, &boxes, 0) {
+                continue;
+            }
+            let Ok(d) = doc.get_dictionary_mut(id) else { continue };
+            // A signature signs its own file only: its picture stays, not the claim.
+            if d.get(b"FT").and_then(Object::as_name).ok() == Some(b"Sig".as_slice()) && d.has(b"V") {
+                continue;
+            }
+            if let (Some(l), false) = (&look, d.has(b"DA")) {
+                d.set("DA", l.clone());
+            }
+            if let Ok(Object::String(name, format)) = d.get(b"T").cloned() {
+                let mut new = name.clone();
+                let mut n = file + 1;
+                while self.names.contains(&new) {
+                    let suffix = format!("_{n}");
+                    new = name.clone();
+                    if name.starts_with(&[0xFE, 0xFF]) {
+                        new.extend(suffix.encode_utf16().flat_map(u16::to_be_bytes));
+                    } else {
+                        new.extend_from_slice(suffix.as_bytes());
+                    }
+                    n += 1;
+                }
+                if new != name {
+                    d.set("T", Object::String(new.clone(), format));
+                }
+                self.names.insert(new);
+            }
+            self.fields.push(f);
+        }
+        if self.fields.len() == before {
+            return;
+        }
+        self.needs_look |= form.get(b"NeedAppearances").and_then(Object::as_bool).unwrap_or(false);
+        self.order.extend(list(doc, form.get(b"CO").ok()));
+        if self.look.is_none() {
+            self.look = look;
+        }
+        // Fonts and the like, by kind and name.
+        let Some(dr) = form.get(b"DR").ok().and_then(|o| doc.dereference(o).ok()).and_then(|(_, o)| o.as_dict().ok()) else { return };
+        for (kind, v) in dr.iter() {
+            let Some(theirs) = doc.dereference(v).ok().and_then(|(_, o)| o.as_dict().ok()) else { continue };
+            let mut ours = self.resources.get(kind).and_then(Object::as_dict).cloned().unwrap_or_default();
+            for (name, r) in theirs.iter() {
+                if !ours.has(name) {
+                    ours.set(name.clone(), r.clone());
+                }
+            }
+            self.resources.set(kind.clone(), ours);
+        }
+    }
+
+    fn finish(self) -> Option<lopdf::Dictionary> {
+        if self.fields.is_empty() {
+            return None;
+        }
+        let mut d = dictionary! { "Fields" => self.fields, "DR" => self.resources };
+        if let Some(l) = self.look {
+            d.set("DA", l);
+        }
+        if self.needs_look {
+            d.set("NeedAppearances", true);
+        }
+        if !self.order.is_empty() {
+            d.set("CO", self.order);
+        }
+        Some(d)
+    }
+}
+
+/// Whether a field has a box among `boxes`; its boxes on other pages are taken off.
+fn keep_field(doc: &mut Document, id: ObjectId, boxes: &std::collections::HashSet<ObjectId>, depth: u32) -> bool {
+    if boxes.contains(&id) {
+        return true;
+    }
+    let kids = doc
+        .get_dictionary(id)
+        .ok()
+        .and_then(|d| d.get(b"Kids").ok())
+        .and_then(|o| doc.dereference(o).ok())
+        .and_then(|(_, o)| o.as_array().ok())
+        .cloned()
+        .unwrap_or_default();
+    if depth > 32 {
+        return false;
+    }
+    let kept: Vec<Object> = kids.into_iter().filter(|k| k.as_reference().is_ok_and(|k| keep_field(doc, k, boxes, depth + 1))).collect();
+    if kept.is_empty() {
+        return false;
+    }
+    if let Ok(d) = doc.get_dictionary_mut(id) {
+        d.set("Kids", kept);
+    }
+    true
+}
+
+/// The layers of all the files, each shown or hidden as it was.
+#[derive(Default)]
+struct Layers {
+    all: Vec<Object>,
+    off: Vec<Object>,
+    lists: lopdf::Dictionary,
+}
+
+impl Layers {
+    fn add(&mut self, doc: &Document) {
+        let get = |d: &lopdf::Dictionary, k: &[u8]| d.get(k).ok().and_then(|o| doc.dereference(o).ok()).map(|(_, o)| o.clone());
+        let list = |d: &lopdf::Dictionary, k: &[u8]| get(d, k).and_then(|o| o.as_array().ok().cloned()).unwrap_or_default();
+        let Some(Object::Dictionary(props)) = doc.catalog().ok().and_then(|c| get(c, b"OCProperties")) else { return };
+        let groups = list(&props, b"OCGs");
+        let Some(Object::Dictionary(shown)) = get(&props, b"D") else {
+            self.all.extend(groups);
+            return;
+        };
+        let on = list(&shown, b"ON");
+        if shown.get(b"BaseState").and_then(Object::as_name).ok() == Some(b"OFF".as_slice()) {
+            self.off.extend(groups.iter().filter(|g| !on.contains(g)).cloned());
+        }
+        self.off.extend(list(&shown, b"OFF"));
+        for key in [b"Order".as_slice(), b"RBGroups", b"Locked", b"AS"] {
+            let more = list(&shown, key);
+            if !more.is_empty() {
+                let mut ours = self.lists.get(key).and_then(Object::as_array).cloned().unwrap_or_default();
+                ours.extend(more);
+                self.lists.set(key.to_vec(), ours);
+            }
+        }
+        self.all.extend(groups);
+    }
+
+    fn finish(self) -> Option<lopdf::Dictionary> {
+        if self.all.is_empty() {
+            return None;
+        }
+        let mut shown = self.lists;
+        shown.set("OFF", self.off);
+        Some(dictionary! { "OCGs" => self.all, "D" => shown })
+    }
 }
 
 /// Objects that are byte-for-byte the same (streams: images, fonts, contents; and font,

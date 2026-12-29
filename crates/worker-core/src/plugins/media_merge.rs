@@ -80,7 +80,7 @@ fn merge(ctx: &Ctx) -> Result<Value, FileError> {
     let video = infos.iter().any(|i| i.get("hasVideo").and_then(Value::as_bool) == Some(true));
     let first_ext = req.files[0].input_path().extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
 
-    // Same codecs and picture size everywhere: join by copying.
+    // Same codecs, picture size and encoder settings everywhere: join by copying.
     // `get`, not indexing: a Map panics on a missing key (audio files have no "video").
     // Copying only works when every stream matches exactly: a different sample rate or
     // frame rate copied together plays at the wrong speed.
@@ -102,15 +102,81 @@ fn merge(ctx: &Ctx) -> Result<Value, FileError> {
             tracks
         )
     };
-    let same = infos.iter().all(|i| key(i) == key(&infos[0]));
-    let ext = if video {
-        if same && req.str_or("method", "auto") == "auto" && matches!(first_ext.as_str(), "mp4" | "mkv" | "mov" | "webm") { first_ext.clone() } else { "mp4".into() }
-    } else {
-        req.str_or("audioFormat", "mp3").to_string()
-    };
-    let out = ctx.file_dir("merged")?.join(format!("result.{ext}"));
+    let audio_ext = req.str_or("audioFormat", "mp3").to_string();
+    let copy = req.str_or("method", "auto") == "auto"
+        && (if video { matches!(first_ext.as_str(), "mp4" | "mkv" | "mov" | "webm") } else { audio_ext == first_ext })
+        && infos.iter().all(|i| key(i) == key(&infos[0]))
+        && same_encoding(req, video);
+    let mut copied = copy;
+    let mut ext = if !video { audio_ext } else if copy { first_ext } else { "mp4".into() };
+    let mut out = ctx.file_dir("merged")?.join(format!("result.{ext}"));
+    if copy {
+        let done = join(ctx, &infos, video, true, &ext, &out, total);
+        // Joined by copying, it must last as long as its parts: if not, it is made again.
+        let whole = || {
+            let got = ffmpeg::probe(req, &out).ok().and_then(|p| p.get("durationSec").and_then(Value::as_f64)).unwrap_or(0.0);
+            total <= 0.0 || (got - total).abs() <= (total * 0.02).max(0.5 * req.files.len() as f64)
+        };
+        match done {
+            Err(e) if e.code == codes::CANCELLED || e.code == codes::DISK_FULL => return Err(e),
+            Ok(()) if whole() => {}
+            _ => {
+                let _ = std::fs::remove_file(&out);
+                copied = false;
+                if video {
+                    ext = "mp4".into();
+                }
+                out = ctx.file_dir("merged")?.join(format!("result.{ext}"));
+            }
+        }
+    }
+    if !copied {
+        join(ctx, &infos, video, false, &ext, &out, total)?;
+    }
+    ctx.progress("*", 1.0, "encode", 1, 1);
+    ctx.emit_output("*", &out, &ext, json!({ "files": req.files.len() }), in_bytes);
+    Ok(json!({ "copied": copied }))
+}
 
-    let copy = same && req.str_or("method", "auto") == "auto" && (video || ext == first_ext);
+/// Whether the streams were made by the same encoder with the same settings: joined by
+/// copying, all clips play with the first one's headers and clock, so the same codec and
+/// picture size are not enough (another clock plays a clip many times slower).
+fn same_encoding(req: &Request, video: bool) -> bool {
+    let marks = |f: &FileRef| -> Option<Vec<String>> {
+        let mut child = ffmpeg::command(&ffmpeg::exe(req, "ffprobe").ok()?)
+            .args(["-v", "error", "-print_format", "json", "-show_data_hash", "sha256", "-show_streams"])
+            .arg(f.input_path())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .ok()?;
+        let (status, stdout, _) = crate::common::proc::output(&mut child, "ffprobe", std::time::Duration::from_secs(90)).ok()?;
+        if !status.success() {
+            return None;
+        }
+        let v: Value = serde_json::from_slice(&stdout).ok()?;
+        let streams = v["streams"].as_array()?;
+        Some(
+            streams
+                .iter()
+                .filter(|s| s["codec_type"] == "audio" || (video && s["codec_type"] == "video"))
+                .map(|s| {
+                    ["codec_type", "codec_tag_string", "profile", "time_base", "extradata_hash", "sample_aspect_ratio", "field_order", "sample_fmt", "channel_layout"]
+                        .iter()
+                        .map(|k| s[*k].to_string())
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+                .collect(),
+        )
+    };
+    let Some(first) = req.files.first().and_then(marks) else { return false };
+    req.files[1..].iter().all(|f| marks(f).as_ref() == Some(&first))
+}
+
+fn join(ctx: &Ctx, infos: &[Map<String, Value>], video: bool, copy: bool, ext: &str, out: &std::path::Path, total: f64) -> Result<(), FileError> {
+    let req = ctx.req;
     let mut a = Vec::new();
     if copy {
         std::fs::create_dir_all(&ctx.work_dir).map_err(super::io_err)?;
@@ -119,7 +185,8 @@ fn merge(ctx: &Ctx) -> Result<Value, FileError> {
         std::fs::write(&list, body).map_err(super::io_err)?;
         a.extend(sv(&["-f", "concat", "-safe", "0", "-i"]));
         a.push(list.to_string_lossy().into_owned());
-        a.extend(sv(&["-map", "0:v?", "-map", "0:a?", "-c", "copy"]));
+        // A song's cover is a picture stream: only films carry their picture along.
+        a.extend(sv(if video { &["-map", "0:v:0", "-map", "0:a?", "-c", "copy"] } else { &["-map", "0:a", "-c", "copy"] }));
     } else {
         let first_v = infos.iter().find(|i| i.get("hasVideo").and_then(Value::as_bool) == Some(true));
         let even = |x: i64| (x / 2 * 2).max(2);
@@ -158,18 +225,15 @@ fn merge(ctx: &Ctx) -> Result<Value, FileError> {
             a.extend(sv(&["-map", "[v]", "-c:v", "libx264", "-preset", "medium", "-crf", "20"]));
         }
         a.extend(sv(&["-map", "[a]"]));
-        a.extend(match ext.as_str() {
+        a.extend(match ext {
             "wav" => sv(&["-c:a", "pcm_s16le"]),
             "mp3" => sv(&["-c:a", "libmp3lame", "-b:a", "192k"]),
             _ => sv(&["-c:a", "aac", "-b:a", "160k"]),
         });
     }
-    if matches!(ext.as_str(), "mp4" | "m4a" | "mov") {
+    if matches!(ext, "mp4" | "m4a" | "mov") {
         a.extend(sv(&["-movflags", "+faststart"]));
     }
     a.push(out.to_string_lossy().into_owned());
-    ffmpeg::run(ctx, "*", &a, total, 1, 1)?;
-    ctx.progress("*", 1.0, "encode", 1, 1);
-    ctx.emit_output("*", &out, &ext, json!({ "files": req.files.len() }), in_bytes);
-    Ok(json!({ "copied": copy }))
+    ffmpeg::run(ctx, "*", &a, total, 1, 1)
 }

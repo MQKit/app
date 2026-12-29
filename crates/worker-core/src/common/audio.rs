@@ -10,6 +10,51 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
 
+/// Encoder arguments for the formats that lose some sound, at about `kbps` for stereo.
+/// Vorbis takes a set bitrate only near stereo at 44.1 or 48 kHz; for anything else it gets
+/// the quality that bitrate stands for.
+pub fn lossy(format: &str, kbps: u32, channels: i64, rate: i64) -> Vec<String> {
+    let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    match format {
+        "mp3" => a(&["-c:a", "libmp3lame", "-b:a", &format!("{kbps}k")]),
+        "m4a" => a(&["-c:a", "aac", "-b:a", &format!("{kbps}k")]),
+        "ogg" if channels == 2 && matches!(rate, 44100 | 48000) && (64..=320).contains(&kbps) => a(&["-c:a", "libvorbis", "-b:a", &format!("{kbps}k")]),
+        "ogg" => {
+            let pair = kbps as f64 * 2.0 / channels.max(1) as f64;
+            const STEPS: [(f64, f64); 12] = [(45.0, -1.0), (64.0, 0.0), (80.0, 1.0), (96.0, 2.0), (112.0, 3.0), (128.0, 4.0), (160.0, 5.0), (192.0, 6.0),
+                                             (224.0, 7.0), (256.0, 8.0), (320.0, 9.0), (500.0, 10.0)];
+            let q = STEPS.iter().rev().find(|(k, _)| pair >= *k).map(|s| s.1).unwrap_or(-1.0);
+            a(&["-c:a", "libvorbis", "-q:a", &q.to_string()])
+        }
+        "opus" => {
+            let k = kbps.min(256);
+            let mut o = a(&["-c:a", "libopus", "-application", if k <= 64 { "voip" } else { "audio" }]);
+            if channels > 2 {
+                o.extend(a(&["-mapping_family", "1", "-b:a", &format!("{}k", (k as i64 * channels / 2).min(512))]));
+            } else {
+                o.extend(a(&["-b:a", &format!("{k}k")]));
+            }
+            o
+        }
+        // Two channels at most.
+        "wma" => a(&["-c:a", "wmav2", "-b:a", &format!("{kbps}k"), "-ac", if channels == 1 { "1" } else { "2" }]),
+        _ => vec![],
+    }
+}
+
+/// The sample rate the format can hold that is nearest to `rate` (never lower, if there is one).
+pub fn rate_for(format: &str, rate: i64) -> i64 {
+    let rates: &[i64] = match format {
+        "mp3" => &[8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000],
+        "opus" => &[8000, 12000, 16000, 24000, 48000],
+        "wma" => &[22050, 32000, 44100, 48000],
+        "ogg" => &[8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000],
+        "m4a" => &[8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000],
+        _ => return rate,
+    };
+    rates.iter().copied().find(|r| *r >= rate).unwrap_or(rates[rates.len() - 1])
+}
+
 /// Interleaved samples at `rate`, `channels` channels; at most `max_sec` seconds (0 = all).
 pub fn decode(req: &Request, path: &Path, rate: u32, channels: u32, max_sec: f64) -> Result<Vec<f32>, FileError> {
     let mut cmd = ffmpeg::command(&ffmpeg::exe(req, "ffmpeg")?);

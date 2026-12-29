@@ -49,7 +49,8 @@ impl Plugin for VoiceRecord {
                   "message": t("Unele fișiere nu au sunet și vor fi sărite.", "Some files have no sound and will be skipped.") }
             ],
             "outputBlock": { "defaults": { "nameTemplate": t("{name}", "{name}") } },
-            "errors": { "no_audio": t("Fișierul nu are sunet.", "The file has no sound.") }
+            "errors": { "no_audio": t("Fișierul nu are sunet.", "The file has no sound."),
+                        "only_silence": t("În înregistrare e doar liniște.", "The recording is only silence.") }
         })
     }
 
@@ -89,6 +90,12 @@ impl Plugin for VoiceRecord {
         let out = ctx.file_dir(&f.id)?.join(format!("result.{format}"));
         a.push(out.to_string_lossy().into_owned());
         ffmpeg::run(ctx, &f.id, &a, duration, 1, 1)?;
+        // Nothing but silence, all of it cut: not a recording to hand over.
+        let left = ffmpeg::probe(req, &out).ok().and_then(|p| p.get("durationSec").and_then(Value::as_f64)).unwrap_or(0.0);
+        if left < 0.05 {
+            let _ = std::fs::remove_file(&out);
+            return Err(FileError::new("only_silence"));
+        }
         ctx.progress(&f.id, 1.0, "encode", 1, 1);
         ctx.emit_output(&f.id, &out, format, json!({}), in_bytes);
         Ok(Value::Null)

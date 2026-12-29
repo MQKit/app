@@ -56,7 +56,7 @@ impl Plugin for Ocr {
             ],
             "outputBlock": { "defaults": { "nameTemplate": t("{name}_ocr", "{name}_ocr") } },
             "errors": {
-                "no_ocr_language": t("Windows nu are nicio limbă instalată pentru recunoașterea textului.", "Windows has no language installed for text recognition."),
+                "no_ocr_language": t("Windows nu are instalată limba pentru recunoașterea textului. Alege altă limbă sau adaug-o din Setări › Oră și limbă › Limbă.", "Windows doesn't have the language for text recognition installed. Choose another language, or add it in Settings › Time & language › Language."),
                 "language_not_installed": t("Documentul pare scris în {language}, dar Windows nu poate citi încă limba aceasta, așa că literele ei specifice pot ieși greșit. Adaug-o din Setări › Oră și limbă › Limbă, cu „Recunoaștere optică a caracterelor”, apoi convertește din nou.",
                                             "The document seems to be in {language}, but Windows can't read that language yet, so its own letters may come out wrong. Add it in Settings › Time & language › Language, with “Optical character recognition”, then convert again.")
             }
@@ -313,11 +313,15 @@ impl Retyped {
             texts.push(" ");
         }
         let mut font = crate::common::font::PdfFont::for_texts(&texts)?;
-        let font_id = doc.new_object_id();
+        let font_id = crate::common::font::reserve(&mut doc);
+        let mut fonts = lopdf::Dictionary::new();
+        for (name, id) in font.resources("FR", font_id) {
+            fonts.set(name, id);
+        }
         let mut kids = Vec::new();
         for (w, h, lines, picture) in &self.pages {
             let mut s = String::new();
-            let mut resources = dictionary! { "Font" => dictionary! { "FR" => font_id } };
+            let mut resources = dictionary! { "Font" => fonts.clone() };
             if let Some(png) = picture {
                 let im = image::load_from_memory(png).map_err(crate::common::img::img_err)?.to_rgb8();
                 let mut jpeg = Vec::new();
@@ -336,7 +340,7 @@ impl Retyped {
                 // together. A short text ("1", "IV") goes by its height: its box is its ink.
                 let size = if l.text.chars().count() <= 3 { l.size } else { l.size.min(l.width * 1.1 / run.width.max(0.01)) }.max(1.0);
                 let [a, b, c, d, x, y] = l.m;
-                s.push_str(&format!("BT /FR {size:.2} Tf {a:.0} {b:.0} {c:.0} {d:.0} {x:.2} {y:.2} Tm {} ET\n", run.op()));
+                s.push_str(&format!("BT /FR {size:.2} Tf {a:.0} {b:.0} {c:.0} {d:.0} {x:.2} {y:.2} Tm {} ET\n", run.op("FR", size)));
             }
             let content = doc.add_object(Stream::new(dictionary! {}, s.into_bytes()));
             kids.push(Object::Reference(doc.add_object(dictionary! {
@@ -345,8 +349,7 @@ impl Retyped {
                 "Resources" => resources, "Contents" => content,
             })));
         }
-        let dict = font.embed(&mut doc)?;
-        doc.objects.insert(font_id, Object::Dictionary(dict));
+        font.embed(&mut doc, font_id)?;
         doc.objects.insert(pages_id, Object::Dictionary(dictionary! { "Type" => "Pages", "Count" => kids.len() as i64, "Kids" => kids }));
         let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
         doc.trailer.set("Root", catalog);

@@ -78,13 +78,13 @@ impl Plugin for MetaStrip {
             }
             "png" => {
                 let data = std::fs::read(path).map_err(super::io_err)?;
-                let (clean, n) = strip_png(&data, req.bool_or("keepColorProfile", true))?;
+                let (clean, n) = strip_png(&data, req.bool_or("keepColorProfile", true), req.bool_or("keepOrientation", true))?;
                 write_file(&out, &clean)?;
                 json!({ "chunks": n })
             }
             "webp" => {
                 let data = std::fs::read(path).map_err(super::io_err)?;
-                let (clean, n) = strip_webp(&data, req.bool_or("keepColorProfile", true))?;
+                let (clean, n) = strip_webp(&data, req.bool_or("keepColorProfile", true), req.bool_or("keepOrientation", true))?;
                 write_file(&out, &clean)?;
                 json!({ "chunks": n })
             }
@@ -96,10 +96,7 @@ impl Plugin for MetaStrip {
             }
             "pdf" => {
                 let mut doc = pdf::open_file(f, req)?;
-                doc.trailer.remove(b"Info");
-                if let Ok(cat) = doc.catalog_mut() {
-                    cat.remove(b"Metadata");
-                }
+                strip_pdf(&mut doc);
                 pdf::save(&mut doc, &out, false)?;
                 json!({})
             }
@@ -109,14 +106,30 @@ impl Plugin for MetaStrip {
             }
             _ => {
                 let keep_title = req.bool_or("keepTitle", false);
-                let mut a: Vec<String> = vec!["-i".into(), path.to_string_lossy().into_owned(), "-map".into(), "0".into(), "-c".into(), "copy".into()];
+                let mut a: Vec<String> = vec!["-i".into(), path.to_string_lossy().into_owned()];
+                // Picture, sound and subtitles. Data tracks stay behind: a camera's timecode,
+                // an action camera's or drone's GPS track.
+                for s in ["v", "a", "s"] {
+                    a.extend(["-map".into(), format!("0:{s}?")]);
+                }
+                let info = ffmpeg::probe(req, path).unwrap_or_default();
+                // The fonts a film's subtitles are drawn with.
+                if ext == "mkv" {
+                    let fonts = info.get("fonts").and_then(Value::as_array).cloned().unwrap_or_default();
+                    for (n, font) in fonts.iter().enumerate() {
+                        a.extend(["-map".into(), format!("0:t:{}", font["index"])]);
+                        for k in ["filename", "mimetype"] {
+                            a.extend([format!("-metadata:s:t:{n}"), format!("{k}={}", font[k].as_str().unwrap_or(""))]);
+                        }
+                    }
+                }
+                a.extend(["-c".into(), "copy".into()]);
                 a.extend(["-map_metadata".into(), "-1".into(), "-map_chapters".into(), "-1".into()]);
                 for s in ["v", "a", "s"] {
                     a.extend([format!("-map_metadata:s:{s}"), "-1".into()]);
                 }
                 if keep_title {
-                    let info = ffmpeg::probe(req, path).ok();
-                    if let Some(title) = info.as_ref().and_then(|_| title_of(req, path)) {
+                    if let Some(title) = title_of(req, path) {
                         a.extend(["-metadata".into(), format!("title={title}")]);
                     }
                 }
@@ -125,7 +138,7 @@ impl Plugin for MetaStrip {
                 }
                 a.extend(["-fflags".into(), "+bitexact".into(), "-flags:v".into(), "+bitexact".into(), "-flags:a".into(), "+bitexact".into()]);
                 a.push(out.to_string_lossy().into_owned());
-                let d = ffmpeg::probe(req, path).ok().and_then(|p| p.get("durationSec").and_then(Value::as_f64)).unwrap_or(0.0);
+                let d = info.get("durationSec").and_then(Value::as_f64).unwrap_or(0.0);
                 ffmpeg::run(ctx, &f.id, &a, d, 1, 1)?;
                 json!({})
             }
@@ -155,8 +168,44 @@ fn bad(msg: &str) -> FileError {
     FileError::with(codes::CORRUPT_FILE, json!({ "message": msg }))
 }
 
-/// JPEG: drops APP1 (EXIF/XMP), APP12–APP15, APP13 (IPTC) and comments; keeps the
-/// picture untouched. With `orientation`, a tiny EXIF holding only the orientation stays.
+/// PDF: the document details (author, title, dates, programs), every XMP packet (the
+/// document's, and those of its pages and pictures) and the names on comments. What
+/// nothing points to any more is taken out of the file, not only unlinked.
+fn strip_pdf(doc: &mut lopdf::Document) {
+    use lopdf::Object;
+    doc.trailer.remove(b"Info");
+    for o in doc.objects.values_mut() {
+        clean_pdf_object(o, 0);
+    }
+    doc.prune_objects();
+
+    fn clean_pdf_object(o: &mut Object, depth: u32) {
+        let d = match o {
+            Object::Dictionary(d) => d,
+            Object::Stream(s) => &mut s.dict,
+            Object::Array(a) if depth < 32 => return a.iter_mut().for_each(|x| clean_pdf_object(x, depth + 1)),
+            _ => return,
+        };
+        d.remove(b"Metadata");
+        d.remove(b"PieceInfo");
+        d.remove(b"LastModified");
+        let subtype = d.get(b"Subtype").and_then(Object::as_name).unwrap_or(b"").to_vec();
+        let note: &[&[u8]] = &[b"Text", b"FreeText", b"Line", b"Square", b"Circle", b"Polygon", b"PolyLine", b"Highlight", b"Underline", b"Squiggly",
+                               b"StrikeOut", b"Stamp", b"Caret", b"Ink", b"Popup", b"FileAttachment", b"Redact"];
+        if note.contains(&subtype.as_slice()) && d.has(b"Rect") {
+            for k in [b"T".as_slice(), b"M", b"CreationDate"] {
+                d.remove(k);
+            }
+        }
+        if depth < 32 {
+            d.iter_mut().for_each(|(_, v)| clean_pdf_object(v, depth + 1));
+        }
+    }
+}
+
+/// JPEG: drops APP1 (EXIF/XMP), APP12–APP15, APP13 (IPTC) and comments, and what comes
+/// after the picture (a second one with its own EXIF, a phone's notes); keeps the picture
+/// untouched. With `orientation`, a tiny EXIF holding only the orientation stays.
 fn strip_jpeg(d: &[u8], keep_icc: bool, keep_orientation: bool) -> Result<(Vec<u8>, usize), FileError> {
     if d.len() < 4 || d[0] != 0xFF || d[1] != 0xD8 {
         return Err(bad("not a JPEG"));
@@ -164,6 +213,14 @@ fn strip_jpeg(d: &[u8], keep_icc: bool, keep_orientation: bool) -> Result<(Vec<u
     let mut out = vec![0xFF, 0xD8];
     let mut removed = 0;
     let mut orientation = None;
+    let mut exif_at = 2; // where the small EXIF goes: at the start, after JFIF
+    let mut scans = 0;
+    let finish = |mut out: Vec<u8>, removed: usize, orientation: Option<u16>, at: usize| {
+        if let (true, Some(o)) = (keep_orientation, orientation) {
+            out.splice(at..at, orientation_exif(o));
+        }
+        Ok((out, removed))
+    };
     let mut i = 2;
     while i + 2 <= d.len() {
         if d[i] != 0xFF {
@@ -181,18 +238,16 @@ fn strip_jpeg(d: &[u8], keep_icc: bool, keep_orientation: bool) -> Result<(Vec<u
             i += 2;
             continue;
         }
+        if m == 0xD9 && scans > 0 {
+            // The end of the picture: anything after it is left out.
+            out.extend_from_slice(&d[i..i + 2]);
+            if d[i + 2..].iter().any(|b| *b != 0) {
+                removed += 1;
+            }
+            return finish(out, removed, orientation, exif_at);
+        }
         if m == 0xD9 || m == 0x00 {
             return Err(bad("no picture data"));
-        }
-        if m == 0xDA {
-            // Start of scan: the rest is picture data.
-            if let (true, Some(o)) = (keep_orientation, orientation) {
-                let app1 = orientation_exif(o);
-                // Right after SOI/APP0 is the usual place; inserting before SOS is also valid.
-                out.extend_from_slice(&app1);
-            }
-            out.extend_from_slice(&d[i..]);
-            return Ok((out, removed));
         }
         let len_bytes = d.get(i + 2..i + 4).ok_or_else(|| bad("truncated JPEG"))?;
         let len = u16::from_be_bytes([len_bytes[0], len_bytes[1]]) as usize;
@@ -200,11 +255,27 @@ fn strip_jpeg(d: &[u8], keep_icc: bool, keep_orientation: bool) -> Result<(Vec<u
         if len < 2 {
             return Err(bad("broken JPEG segment"));
         }
-        let seg = d.get(i..i + 2 + len).ok_or_else(|| bad("truncated JPEG"))?;
+        let seg = match d.get(i..i + 2 + len) {
+            Some(s) => s,
+            // Cut off after its picture data began: what there is stays readable.
+            None if scans > 0 => return finish(out, removed, orientation, exif_at),
+            None => return Err(bad("truncated JPEG")),
+        };
+        if m == 0xDA {
+            // A scan: its data runs to the next real marker (a progressive picture has several).
+            scans += 1;
+            let mut e = i + 2 + len;
+            while e < d.len() && !(d[e] == 0xFF && d.get(e + 1).is_some_and(|n| !matches!(n, 0x00 | 0xFF | 0xD0..=0xD7))) {
+                e += 1;
+            }
+            out.extend_from_slice(&d[i..e]);
+            i = e;
+            continue;
+        }
         let body = &seg[4..];
         let drop = match m {
             0xE1 => {
-                if body.starts_with(b"Exif\0\0") {
+                if body.starts_with(b"Exif\0\0") && orientation.is_none() {
                     orientation = exif_orientation(&body[6..]).filter(|o| *o != 1);
                 }
                 true
@@ -217,9 +288,16 @@ fn strip_jpeg(d: &[u8], keep_icc: bool, keep_orientation: bool) -> Result<(Vec<u
         if drop {
             removed += 1;
         } else {
+            let head = out.len() == 2 && m == 0xE0;
             out.extend_from_slice(seg);
+            if head {
+                exif_at = out.len();
+            }
         }
         i += 2 + len;
+    }
+    if scans > 0 {
+        return finish(out, removed, orientation, exif_at);
     }
     Err(bad("no picture data"))
 }
@@ -263,8 +341,9 @@ fn orientation_exif(o: u16) -> Vec<u8> {
     seg
 }
 
-/// PNG: drops text chunks (tEXt, zTXt, iTXt), eXIf and tIME; keeps iCCP if asked.
-fn strip_png(d: &[u8], keep_icc: bool) -> Result<(Vec<u8>, usize), FileError> {
+/// PNG: drops text chunks (tEXt, zTXt, iTXt), eXIf and tIME; keeps iCCP and the
+/// orientation if asked.
+fn strip_png(d: &[u8], keep_icc: bool, keep_orientation: bool) -> Result<(Vec<u8>, usize), FileError> {
     const SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
     if !d.starts_with(SIG) {
         return Err(bad("not a PNG"));
@@ -279,6 +358,16 @@ fn strip_png(d: &[u8], keep_icc: bool) -> Result<(Vec<u8>, usize), FileError> {
         let drop = matches!(kind, b"tEXt" | b"zTXt" | b"iTXt" | b"eXIf" | b"tIME") || (kind == b"iCCP" && !keep_icc);
         if drop {
             removed += 1;
+            let turned = (keep_orientation && kind == b"eXIf").then(|| exif_orientation(&chunk[8..8 + len])).flatten().filter(|o| *o != 1);
+            if let Some(o) = turned {
+                let mut c = b"eXIf".to_vec();
+                c.extend_from_slice(&orientation_exif(o)[10..]);
+                let mut crc = flate2::Crc::new();
+                crc.update(&c);
+                out.extend_from_slice(&((c.len() - 4) as u32).to_be_bytes());
+                out.extend_from_slice(&c);
+                out.extend_from_slice(&crc.sum().to_be_bytes());
+            }
         } else {
             out.extend_from_slice(chunk);
         }
@@ -290,14 +379,19 @@ fn strip_png(d: &[u8], keep_icc: bool) -> Result<(Vec<u8>, usize), FileError> {
     Ok((out, removed))
 }
 
-/// WebP: drops the EXIF and XMP chunks (and ICCP if asked), fixing the VP8X flags.
-fn strip_webp(d: &[u8], keep_icc: bool) -> Result<(Vec<u8>, usize), FileError> {
+/// WebP: drops the EXIF and XMP chunks (and ICCP if asked), fixing the VP8X flags. The
+/// orientation stays if asked, as the only thing in the EXIF.
+fn strip_webp(d: &[u8], keep_icc: bool, keep_orientation: bool) -> Result<(Vec<u8>, usize), FileError> {
     if d.len() < 12 || &d[0..4] != b"RIFF" || &d[8..12] != b"WEBP" {
         return Err(bad("not a WebP"));
     }
     let mut body = Vec::new();
     let mut removed = 0;
     let mut i = 12;
+    let mut flags_at = None;
+    let mut turned = None;
+    // What lies past the size the file declares isn't part of the picture.
+    let d = &d[..d.len().min(8 + u32::from_le_bytes([d[4], d[5], d[6], d[7]]) as usize).max(12)];
     while i + 8 <= d.len() {
         let kind = &d[i..i + 4];
         let len = u32::from_le_bytes([d[i + 4], d[i + 5], d[i + 6], d[i + 7]]) as usize;
@@ -306,7 +400,12 @@ fn strip_webp(d: &[u8], keep_icc: bool) -> Result<(Vec<u8>, usize), FileError> {
         let drop = kind == b"EXIF" || kind == b"XMP " || (kind == b"ICCP" && !keep_icc);
         if drop {
             removed += 1;
+            if kind == b"EXIF" && keep_orientation {
+                let t = &chunk[8..];
+                turned = exif_orientation(t.strip_prefix(b"Exif\0\0").unwrap_or(t)).filter(|o| *o != 1);
+            }
         } else if kind == b"VP8X" && chunk.len() >= 9 {
+            flags_at = Some(body.len() + 8);
             let mut c = chunk.to_vec();
             c[8] &= !(0x08 | 0x04); // EXIF and XMP flags
             if !keep_icc {
@@ -317,6 +416,13 @@ fn strip_webp(d: &[u8], keep_icc: bool) -> Result<(Vec<u8>, usize), FileError> {
             body.extend_from_slice(chunk);
         }
         i += 8 + padded;
+    }
+    if let (Some(o), Some(f)) = (turned, flags_at) {
+        let exif = orientation_exif(o)[10..].to_vec(); // an even length: no padding
+        body[f] |= 0x08;
+        body.extend_from_slice(b"EXIF");
+        body.extend_from_slice(&(exif.len() as u32).to_le_bytes());
+        body.extend_from_slice(&exif);
     }
     let mut out = b"RIFF".to_vec();
     out.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
@@ -674,6 +780,28 @@ mod jpeg_tests {
         let (out, removed) = strip_jpeg(&d, true, false).unwrap();
         assert_eq!(removed, 1);
         assert!(out.starts_with(&[0xFF, 0xD8, 0xFF, 0x01, 0xFF, 0xD0]) && !has(&out, b"SECRET"));
+    }
+
+    #[test]
+    fn what_follows_the_picture_goes_and_every_scan_stays() {
+        let mut d = vec![0xFF, 0xD8];
+        d.extend(seg(0xE0, b"JFIF\0"));
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend_from_slice(&super::orientation_exif(6)[10..]);
+        d.extend(seg(0xE1, &exif));
+        // Two scans with a table between them, escaped and restart bytes in the data.
+        d.extend_from_slice(&[0xFF, 0xDA, 0, 2, 1, 0xFF, 0x00, 2, 0xFF, 0xD0, 3]);
+        d.extend(seg(0xC4, b"TABLE"));
+        d.extend_from_slice(SCAN);
+        let len = d.len();
+        d.extend_from_slice(&[0xFF, 0xD8]);
+        d.extend(seg(0xE1, b"Exif\0\0SECOND"));
+        d.extend_from_slice(SCAN);
+        let (out, _) = strip_jpeg(&d, true, true).unwrap();
+        assert_eq!(out, d[..len]);
+        // Cut off in its data: still a picture.
+        let (out, _) = strip_jpeg(&d[..len - 2], true, false).unwrap();
+        assert!(has(&out, b"TABLE") && out.ends_with(&[0x11, 0x22]));
     }
 
     #[test]

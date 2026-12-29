@@ -129,7 +129,8 @@ impl Plugin for AudioConvert {
         if vol.abs() > 0.01 {
             filters.push(format!("volume={vol}dB"));
         }
-        if req.bool_or("normalize", false) {
+        let normalize = req.bool_or("normalize", false);
+        if normalize {
             filters.push("loudnorm=I=-16:TP=-1.5:LRA=11".into());
         }
         let fi = req.f64_or("fadeIn", 0.0);
@@ -176,11 +177,13 @@ impl Plugin for AudioConvert {
             "stereo" => a.extend(sv(&["-ac", "2"])),
             _ => {}
         }
-        if let Some(r) = req.opt_f64("sampleRate").filter(|r| *r > 0.0) {
-            a.extend(sv(&["-ar", &(r as u32).to_string()]));
-        } else if format == "ogg" && src_rate > 48000 {
-            // Vorbis at a set bitrate refuses studio rates (96 kHz): 48 kHz sounds the same.
-            a.extend(sv(&["-ar", "48000"]));
+        // The rate asked for or the source's own, in what the format can hold (Opus has five
+        // rates, most lossy formats stop at 48 kHz). Said also when leveling, which works at
+        // 192 kHz and would leave the file so.
+        let asked = req.opt_f64("sampleRate").filter(|r| *r > 0.0).map(|r| r as i64);
+        let rate = crate::common::audio::rate_for(format, asked.unwrap_or(if src_rate > 0 { src_rate } else { 48000 }));
+        if !(same && untouched) && (asked.is_some() || normalize || rate != src_rate) {
+            a.extend(sv(&["-ar", &rate.to_string()]));
         }
         // Lossless formats keep a 24-bit source at 24 bits.
         let deep = src_bits > 16;
@@ -189,17 +192,7 @@ impl Plugin for AudioConvert {
             a.extend(sv(&["-c:a", "copy"]));
         } else {
             a.extend(match format {
-                "mp3" => sv(&["-c:a", "libmp3lame", "-b:a", &format!("{kbps}k")]),
-                "m4a" => sv(&["-c:a", "aac", "-b:a", &format!("{kbps}k")]),
-                "ogg" => sv(&["-c:a", "libvorbis", "-b:a", &format!("{kbps}k")]),
-                "opus" => {
-                    let mut o = sv(&["-c:a", "libopus", "-b:a", &format!("{}k", kbps.min(256)), "-application", if kbps <= 64 { "voip" } else { "audio" }]);
-                    if channels > 2 {
-                        o.extend(sv(&["-mapping_family", "1", "-b:a", &format!("{}k", (kbps.min(256) as i64 * channels / 2).min(512))]));
-                    }
-                    o
-                }
-                "wma" => sv(&["-c:a", "wmav2", "-b:a", &format!("{kbps}k")]),
+                "mp3" | "m4a" | "ogg" | "opus" | "wma" => crate::common::audio::lossy(format, kbps, channels, rate),
                 "flac" if deep => sv(&["-c:a", "flac", "-sample_fmt", "s32"]),
                 "flac" => sv(&["-c:a", "flac", "-sample_fmt", "s16"]),
                 "aiff" => sv(&["-c:a", if deep { "pcm_s24be" } else { "pcm_s16be" }]),

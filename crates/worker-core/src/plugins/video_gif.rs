@@ -1,7 +1,7 @@
 //! Video to GIF (or animated WebP), with a palette made for the clip; GIF to MP4, which is
 //! often ten times smaller; and a GIF made smaller as a GIF (fewer colours, frames, pixels).
 
-use super::video_compress::{time_opt, VIDEO_INPUTS};
+use super::video_compress::{valid_trim, VIDEO_INPUTS};
 use super::{file_size, Analysis, Ctx, Plugin};
 use crate::common::ffmpeg;
 use contract::{codes, opt, t, FileError, FileRef, Request};
@@ -80,14 +80,13 @@ impl Plugin for VideoGif {
             return Err(FileError::new("no_video"));
         }
         let duration = info.get("durationSec").and_then(Value::as_f64).unwrap_or(0.0);
-        let start = time_opt(req, "start").unwrap_or(0.0).max(0.0);
-        let end = time_opt(req, "end").filter(|e| *e > 0.0).map(|e| if duration > 0.0 { e.min(duration) } else { e }).unwrap_or(duration);
+        let (start, end) = valid_trim(req, duration)?;
         let format = req.str_or("format", "gif");
         let mut a = Vec::new();
         if start > 0.0 {
             a.extend(sv(&["-ss", &format!("{start:.3}")]));
         }
-        if end > start && end < duration {
+        if end > start && (end < duration || duration == 0.0) {
             a.extend(sv(&["-t", &format!("{:.3}", end - start)]));
         }
         a.extend(["-i".into(), input.to_string_lossy().into_owned(), "-an".into()]);
@@ -106,7 +105,7 @@ impl Plugin for VideoGif {
         }
         let loops = if req.bool_or("loop", true) { "0" } else { "-1" };
         match format {
-            "mp4" => a.extend(sv(&["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p", "-c:v", "libx264", "-crf", "20", "-preset", "medium", "-movflags", "+faststart"])),
+            "mp4" => a.extend(sv(&["-vf", &format!("scale=trunc(iw/2)*2:trunc(ih/2)*2,{}", if ffmpeg::is_hdr(&info) { ffmpeg::to_sdr("yuv420p") } else { "format=yuv420p".into() }), "-c:v", "libx264", "-crf", "20", "-preset", "medium", "-movflags", "+faststart"])),
             "webp" => a.extend(sv(&["-vf", &format!("fps={fps}{scale}"), "-c:v", "libwebp_anim", "-quality", "80", "-compression_level", "5", "-loop", loops])),
             _ => {
                 // A palette made from this clip, then dithered: far better colors than the default.

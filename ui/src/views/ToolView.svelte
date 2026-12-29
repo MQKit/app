@@ -5,10 +5,11 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { api, type Field, type FileInfo, type OutputBlock } from "../lib/api";
   import { L, t, tn, actionLabel, errorText, fileCount, i18n, localeOf } from "../lib/i18n.svelte";
-  import { app, go, tool, toggleFavorite, rememberValues, toolColor } from "../lib/store.svelte";
+  import { app, go, tool, toggleFavorite, rememberValues, remembers, toolColor } from "../lib/store.svelte";
   import { evalCond, resolveDefault, type CondCtx } from "../lib/cond";
   import { bytes, percentChange } from "../lib/format";
   import { newId, type Item } from "../lib/item";
+  import { inNameOrder } from "../lib/order";
   import FieldView from "../components/Field.svelte";
   import FileRow from "../components/FileRow.svelte";
   import OutputPanel from "../components/OutputPanel.svelte";
@@ -209,7 +210,7 @@
   // ---------- files ----------
   async function addFiles(list: FileInfo[]) {
     const exts = m.input.extensions;
-    const fits = list.filter((f) => m.input.anyFile || exts.includes(f.ext));
+    const fits = inNameOrder(list.filter((f) => m.input.anyFile || exts.includes(f.ext)), (f) => f);
     // A tool for one file: a new one takes the place of the one in the list.
     if (!m.input.multiple && fits.length && items.length && !items.some((i) => i.info.path.toLowerCase() === fits[0].path.toLowerCase())) items = [];
     const known = new Set(items.map((i) => i.info.path.toLowerCase()));
@@ -432,8 +433,8 @@
       i.warnings = undefined;
       i.warningDetails = undefined;
     }
-    const secret = new Set(m.fields.filter((f) => f.type === "password").map((f) => f.key));
-    const remembered = Object.fromEntries(Object.entries($state.snapshot(values)).filter(([k]) => !secret.has(k)));
+    const kept = new Set(m.fields.filter(remembers).map((f) => f.key));
+    const remembered = Object.fromEntries(Object.entries($state.snapshot(values)).filter(([k]) => kept.has(k)));
     await rememberValues(id, remembered, { ...$state.snapshot(output), originals: "keep" });
     const job = {
       tool: id,

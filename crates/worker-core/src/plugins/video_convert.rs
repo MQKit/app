@@ -1,7 +1,7 @@
 //! Convert video between containers (MP4, MKV, WebM, MOV, AVI). Tracks the new
 //! container accepts are copied as they are; only the rest is re-encoded.
 
-use super::video_compress::{cap_resolution, head, resolution_options, trim, Source, VIDEO_INPUTS};
+use super::video_compress::{cap_resolution, head, resolution_options, valid_trim, Source, VIDEO_INPUTS};
 use super::{file_size, Analysis, Ctx, Plugin};
 use crate::common::ffmpeg;
 use contract::{codes, opt, t, FileError, FileRef, Request};
@@ -97,7 +97,7 @@ impl Plugin for VideoConvert {
         let format = req.str_or("format", "mp4");
         let mode = req.str_or("mode", "auto");
         let duration = info.get("durationSec").and_then(Value::as_f64).unwrap_or(0.0);
-        let (start, end) = trim(req, duration);
+        let (start, end) = valid_trim(req, duration)?;
         let source = Source::of(&info);
         let vcodec = info.get("video").and_then(|v| v["codec"].as_str()).unwrap_or("").to_string();
         let vcodec = vcodec.as_str();
@@ -114,7 +114,9 @@ impl Plugin for VideoConvert {
             return Err(FileError::with("remux_incompatible", json!({ "codec": vcodec, "format": format })));
         }
 
-        let mut a = head(start, end, duration, input);
+        // Some packets of an MPEG file carry no time of their own: made up while reading.
+        let mut a = sv(&["-fflags", "+genpts"]);
+        a.extend(head(start, end, duration, input));
         a.extend(sv(&["-map", "0:v:0"]));
         if copy_video {
             a.extend(sv(&["-c:v", "copy"]));
@@ -168,7 +170,14 @@ impl Plugin for VideoConvert {
                     "avi" => ("libmp3lame", "192k"),
                     _ => ("aac", "160k"),
                 };
-                a.extend(sv(&[&format!("-c:a:{i}"), c, &format!("-b:a:{i}"), b]));
+                let channels = tr["channels"].as_i64().unwrap_or(2);
+                if c == "libopus" && channels > 2 {
+                    // Opus carries surround only in its standard layouts.
+                    let (layout, b) = if channels > 6 { ("7.1", "384k") } else { ("5.1", "320k") };
+                    a.extend(sv(&[&format!("-c:a:{i}"), c, &format!("-filter:a:{i}"), &format!("aformat=channel_layouts={layout}"), &format!("-mapping_family:a:{i}"), "1", &format!("-b:a:{i}"), b]));
+                } else {
+                    a.extend(sv(&[&format!("-c:a:{i}"), c, &format!("-b:a:{i}"), b]));
+                }
             }
         }
 
@@ -219,7 +228,7 @@ fn sv(a: &[&str]) -> Vec<String> {
 }
 
 /// Can the container hold this video codec as it is?
-fn video_fits(format: &str, codec: &str) -> bool {
+pub fn video_fits(format: &str, codec: &str) -> bool {
     match format {
         "mkv" => true,
         "mp4" => matches!(codec, "h264" | "hevc" | "av1" | "mpeg4" | "vp9"),
@@ -255,7 +264,7 @@ fn audio_plays_everywhere(format: &str, codec: &str) -> bool {
 }
 
 /// Can the container hold this audio codec as it is?
-fn audio_fits(format: &str, codec: &str) -> bool {
+pub fn audio_fits(format: &str, codec: &str) -> bool {
     match format {
         "mkv" => true,
         "mp4" => matches!(codec, "aac" | "mp3" | "ac3" | "eac3" | "alac" | "opus" | "flac"),

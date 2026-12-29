@@ -35,6 +35,8 @@ export interface Field {
   placeholder?: Loc;
   display?: string;
   syntax?: string;
+  /** false: what is typed belongs to one file (or is private), so it isn't kept for next time. */
+  remember?: boolean;
 }
 
 export interface Rule {

@@ -127,11 +127,8 @@ impl Plugin for VideoCompress {
             return Err(FileError::new("no_video"));
         }
         let duration = info.get("durationSec").and_then(Value::as_f64).unwrap_or(0.0);
-        let (start, end) = trim(req, duration);
+        let (start, end) = valid_trim(req, duration)?;
         let length = (end - start).max(0.0);
-        if duration > 0.0 && length <= 0.0 {
-            return Err(FileError::with(codes::RANGE_OUT_OF_BOUNDS, json!({ "durationSec": duration })));
-        }
         let has_audio = info.get("hasAudio").and_then(Value::as_bool).unwrap_or(false) && req.str_or("audio", "keep") != "remove";
         let out = ctx.file_dir(&f.id)?.join("result.mp4");
         let source = Source::of(&info);
@@ -265,6 +262,15 @@ pub fn trim(req: &Request, duration: f64) -> (f64, f64) {
     let start = time_opt(req, "start").unwrap_or(0.0).max(0.0);
     let end = time_opt(req, "end").filter(|e| *e > 0.0).unwrap_or(duration);
     (start, if duration > 0.0 { end.min(duration) } else { end })
+}
+
+/// [`trim`], with an end before the start (or a start past the end of the file) refused.
+pub fn valid_trim(req: &Request, duration: f64) -> Result<(f64, f64), FileError> {
+    let (start, end) = trim(req, duration);
+    if (duration > 0.0 || end > 0.0) && end <= start {
+        return Err(FileError::with(codes::RANGE_OUT_OF_BOUNDS, json!({ "durationSec": duration })));
+    }
+    Ok((start, end))
 }
 
 /// Input with the cut, both as input options: `-ss` (fast seek) and `-t` count on the

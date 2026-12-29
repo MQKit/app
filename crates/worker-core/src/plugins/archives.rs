@@ -82,6 +82,7 @@ impl Plugin for Archives {
                 "not_archive": t("Fișierul nu este o arhivă.", "The file isn't an archive."),
                 "rar_encrypted": t("Arhivele RAR cu parolă se pot deschide doar cu WinRAR sau 7-Zip.", "RAR archives with a password open only with WinRAR or 7-Zip."),
                 "unpack_failed": t("Arhiva este deteriorată sau într-un format pe care Windows nu-l poate citi.", "The archive is damaged or in a format Windows can't read."),
+                "empty_archive": t("Arhiva nu are niciun fișier în ea.", "There are no files in the archive."),
                 "archive_bomb": t("Arhiva s-ar desface într-o mărime nefiresc de mare (o „bombă” de arhivă), așa că dezarhivarea a fost oprită.",
                                   "The archive would unpack to an unnaturally large size (an archive bomb), so unpacking was stopped."),
                 "missing_part": t("Lipsește o bucată din arhivă (de exemplu .002). Pune toate bucățile în același dosar.", "A part of the archive is missing (for example .002). Put all the parts in the same folder."),
@@ -303,11 +304,13 @@ struct Guard {
     links_skipped: usize,
     /// Places given so far, by their name as Windows compares it (case ignored).
     placed: std::collections::HashMap<String, PathBuf>,
+    /// The folders made so far, named the same way.
+    folders: std::collections::HashSet<String>,
 }
 
 impl Guard {
     fn new(root: &Path, limit: u64) -> Guard {
-        Guard { root: root.to_path_buf(), written: 0, next_check: 0, limit, unsafe_skipped: 0, links_skipped: 0, placed: Default::default() }
+        Guard { root: root.to_path_buf(), written: 0, next_check: 0, limit, unsafe_skipped: 0, links_skipped: 0, placed: Default::default(), folders: Default::default() }
     }
 
     /// Refuses at once an archive whose listed sizes are already past the limit.
@@ -319,32 +322,44 @@ impl Guard {
     }
 
     /// The safe place for an entry name, or None (and counted) when it would leave the folder.
-    fn place(&mut self, name: &str) -> Option<PathBuf> {
-        match safe_relative(name) {
-            Some(rel) if !rel.as_os_str().is_empty() => {
-                // "Dup.txt" and "DUP.txt" are two files in a Linux or Mac archive but one name
-                // on Windows: the second gets its own name instead of replacing the first.
-                // The same name again (an updated copy in a TAR) still replaces it.
-                let mut to = self.root.join(&rel);
-                let mut n = 2;
-                while let Some(prev) = self.placed.get(&to.to_string_lossy().to_lowercase()) {
-                    if *prev == to {
-                        break;
-                    }
-                    let stem = rel.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                    let ext = rel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-                    to = self.root.join(rel.with_file_name(format!("{stem} ({n}){ext}")));
-                    n += 1;
-                }
-                self.placed.insert(to.to_string_lossy().to_lowercase(), to.clone());
-                Some(to)
-            }
-            Some(_) => None,
-            None => {
-                self.unsafe_skipped += 1;
-                None
-            }
+    fn place(&mut self, name: &str, is_dir: bool) -> Option<PathBuf> {
+        let Some(rel) = safe_relative(name) else {
+            self.unsafe_skipped += 1;
+            return None;
+        };
+        let mut parts: Vec<String> = rel.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let file = if is_dir { None } else { Some(parts.pop()?) };
+        if parts.is_empty() && file.is_none() {
+            return None;
         }
+        // A folder with the name of a file already there (allowed in a ZIP, not on a disk)
+        // gets its own name, the same one for everything in it.
+        let key = |p: &Path| p.to_string_lossy().to_lowercase();
+        let mut at = self.root.clone();
+        for part in parts {
+            let mut to = at.join(&part);
+            let mut n = 2;
+            while self.placed.contains_key(&key(&to)) {
+                to = at.join(format!("{part} ({n})"));
+                n += 1;
+            }
+            self.folders.insert(key(&to));
+            at = to;
+        }
+        let Some(file) = file else { return Some(at) };
+        // "Dup.txt" and "DUP.txt" are two files in a Linux or Mac archive but one name
+        // on Windows: the second gets its own name instead of replacing the first.
+        // The same name again (an updated copy in a TAR) still replaces it.
+        let mut to = at.join(&file);
+        let mut n = 2;
+        while self.folders.contains(&key(&to)) || self.placed.get(&key(&to)).is_some_and(|prev| *prev != to) {
+            let stem = Path::new(&file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext = Path::new(&file).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+            to = at.join(format!("{stem} ({n}){ext}"));
+            n += 1;
+        }
+        self.placed.insert(key(&to), to.clone());
+        Some(to)
     }
 
     /// Copies an entry's data, stopping before the disk fills up.
@@ -468,7 +483,7 @@ fn unzip(ctx: &Ctx, f: &FileRef, path: &Path, dest: &Path, password: Option<&str
             guard.links_skipped += 1;
             continue;
         }
-        let Some(to) = guard.place(&name) else { continue };
+        let Some(to) = guard.place(&name, is_dir) else { continue };
         if is_dir {
             std::fs::create_dir_all(&to).map_err(super::io_err)?;
             continue;
@@ -519,7 +534,7 @@ fn un7z(ctx: &Ctx, f: &FileRef, path: &Path, dest: &Path, password: Option<&str>
             failure = Some(FileError::new(codes::CANCELLED));
             return Ok(false);
         }
-        let Some(to) = guard.place(entry.name()) else { return Ok(true) };
+        let Some(to) = guard.place(entry.name(), entry.is_directory()) else { return Ok(true) };
         if entry.is_directory() {
             std::fs::create_dir_all(&to)?;
         } else if let Err(e) = guard.write(data, &to) {
@@ -646,7 +661,7 @@ fn read_tar(ctx: &Ctx, f: &FileRef, path: &Path, guard: &mut Guard) -> Result<()
     let mut stream = std::io::Cursor::new(head).chain(data);
     if !is_tar {
         let inner = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
-        let to = guard.place(&inner).unwrap_or_else(|| guard.root.join("file"));
+        let to = guard.place(&inner, false).unwrap_or_else(|| guard.root.join("file"));
         return guard.write(&mut stream, &to);
     }
     let mut archive = tar::Archive::new(stream);
@@ -663,7 +678,7 @@ fn read_tar(ctx: &Ctx, f: &FileRef, path: &Path, guard: &mut Guard) -> Result<()
         if !(kind.is_file() || kind.is_dir() || kind.is_contiguous() || kind.is_gnu_sparse()) {
             continue;
         }
-        let Some(to) = guard.place(&entry_name) else { continue };
+        let Some(to) = guard.place(&entry_name, kind.is_dir()) else { continue };
         if kind.is_dir() {
             std::fs::create_dir_all(&to).map_err(super::io_err)?;
             continue;
@@ -826,7 +841,8 @@ fn convert(ctx: &Ctx, f: &FileRef) -> Result<Value, FileError> {
     let mut srcs = Vec::new();
     collect(&dir, &dir, &mut srcs);
     if srcs.is_empty() {
-        return Err(FileError::new("unpack_failed"));
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(FileError::new("empty_archive"));
     }
     let res = pack_and_emit(ctx, &f.id, &srcs, &archive_stem(&f.path), in_bytes);
     let _ = std::fs::remove_dir_all(&dir);

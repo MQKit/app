@@ -131,6 +131,21 @@ export async function toggleFavorite(id: string) {
   await api.stateSet("favorites", app.favorites);
 }
 
+/** Passwords, moments of one recording and anything marked `remember: false` are never kept. */
+export const remembers = (f: { type: string; remember?: boolean }) => f.type !== "password" && f.type !== "time" && f.remember !== false;
+
+/** Saved options without the values that aren't kept; the same object when there are none. */
+function withoutPrivate(saved: Record<string, any>, tools: Manifest[]) {
+  let out = saved;
+  for (const m of tools) {
+    const values = saved[m.id]?.values;
+    if (!values) continue;
+    const drop = m.fields.filter((f) => f.key in values && !remembers(f)).map((f) => f.key);
+    if (drop.length) out = { ...out, [m.id]: { ...saved[m.id], values: Object.fromEntries(Object.entries(values).filter(([k]) => !drop.includes(k))) } };
+  }
+  return out;
+}
+
 export async function rememberValues(id: string, values: Record<string, any>, output: any) {
   if (!app.settings.rememberLast) return;
   app.lastValues = { ...app.lastValues, [id]: { values, output } };
@@ -149,7 +164,11 @@ export async function init() {
   app.env = env;
   if (settings) app.settings = { ...app.settings, ...settings };
   if (Array.isArray(favorites)) app.favorites = favorites;
-  if (lastValues && typeof lastValues === "object") app.lastValues = lastValues;
+  if (lastValues && typeof lastValues === "object") {
+    app.lastValues = withoutPrivate(lastValues, tools);
+    // Kept by an earlier version: taken off the disk too.
+    if (app.lastValues !== lastValues) void api.stateSet("lastValues", $state.snapshot(app.lastValues));
+  }
   applySettings();
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applySettings);
   app.ready = true;

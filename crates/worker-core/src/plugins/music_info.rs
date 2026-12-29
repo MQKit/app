@@ -90,7 +90,7 @@ impl Plugin for MusicInfo {
         ctx.progress(&f.id, 0.5, "write", 2, 2);
         let ext = input.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_else(|| "mp3".into());
         let out = ctx.file_dir(&f.id)?.join(format!("result.{ext}"));
-        let mut a: Vec<String> = vec!["-i".into(), input.to_string_lossy().into_owned(), "-map".into(), "0".into(), "-c".into(), "copy".into(), "-map_metadata".into(), "0".into()];
+        let mut a: Vec<String> = vec!["-i".into(), input.to_string_lossy().into_owned(), "-map".into(), "0:a".into(), "-map".into(), "0:v?".into(), "-c".into(), "copy".into(), "-map_metadata".into(), "0".into()];
         {
             if let Some(b) = bpm {
                 a.extend(["-metadata".into(), format!("TBPM={}", b.round() as i64)]);
@@ -99,6 +99,10 @@ impl Plugin for MusicInfo {
             if !tag.is_empty() {
                 // ID3 TKEY ("Am"); other formats read INITIALKEY.
                 a.extend(["-metadata".into(), format!("TKEY={tag}"), "-metadata".into(), format!("initialkey={tag}")]);
+            }
+            // Apple Lossless under its own name: the container is still M4A.
+            if ext == "alac" {
+                a.extend(["-f".into(), "ipod".into()]);
             }
             if ext == "mp3" {
                 a.extend(["-id3v2_version".into(), "3".into()]);

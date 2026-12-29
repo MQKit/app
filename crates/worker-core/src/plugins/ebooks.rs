@@ -70,9 +70,9 @@ impl Plugin for Ebooks {
                   "options": [ opt("ereader", "Cititor de 6″ (Kindle, Kobo)", "6″ reader (Kindle, Kobo)"), opt("tablet", "Tabletă", "Tablet"), opt("a5", "A5", "A5"), opt("a4", "A4", "A4") ] },
                 { "key": "fontSize", "type": "select", "label": t("Mărimea literelor", "Text size"), "default": "medium", "showIf": { "field": "format", "eq": "pdf" },
                   "options": [ opt("small", "Mică", "Small"), opt("medium", "Medie", "Medium"), opt("large", "Mare", "Large"), opt("xlarge", "Foarte mare", "Extra large") ] },
-                { "key": "title", "type": "text", "default": "", "advanced": true, "group": "meta", "label": t("Titlu nou (opțional)", "New title (optional)") },
-                { "key": "author", "type": "text", "default": "", "advanced": true, "group": "meta", "label": t("Autor nou (opțional)", "New author (optional)") },
-                { "key": "cover", "type": "file", "default": "", "advanced": true, "group": "meta", "accept": ["jpg", "jpeg", "png"],
+                { "key": "title", "type": "text", "remember": false, "default": "", "advanced": true, "group": "meta", "label": t("Titlu nou (opțional)", "New title (optional)") },
+                { "key": "author", "type": "text", "remember": false, "default": "", "advanced": true, "group": "meta", "label": t("Autor nou (opțional)", "New author (optional)") },
+                { "key": "cover", "type": "file", "remember": false, "default": "", "advanced": true, "group": "meta", "accept": ["jpg", "jpeg", "png"],
                   "label": t("Copertă nouă (opțional)", "New cover (optional)") }
             ],
             "rules": [
@@ -406,17 +406,42 @@ fn text_of(html: &str) -> String {
     let mut out = String::new();
     let mut i = 0;
     let b = html.as_bytes();
+    // Table rows: where the open cell's text starts, and whether the row has a cell already.
+    let mut cell: Option<usize> = None;
+    let mut in_row = false;
+    let mut cells = 0;
+    let is = |tag: &str, name: &str| tag.strip_prefix(name).is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric()));
     while i < b.len() {
         if b[i] == b'<' {
             let end = html[i..].find('>').map(|e| i + e + 1).unwrap_or(b.len());
             let tag = html[i..end].to_ascii_lowercase();
-            if ["<p", "<div", "<br", "<h1", "<h2", "<h3", "<h4", "<li", "<tr", "</p", "</div", "</h1", "</h2", "</h3"].iter().any(|t| tag.starts_with(t)) {
+            if is(&tag, "<td") || is(&tag, "<th") || is(&tag, "</td") || is(&tag, "</th") || is(&tag, "</tr") || is(&tag, "</table") {
+                if let Some(start) = cell.take() {
+                    join_cell(&mut out, start);
+                }
+                if is(&tag, "<td") || is(&tag, "<th") {
+                    if cells > 0 {
+                        out.push('\t');
+                    }
+                    cells += 1;
+                    cell = Some(out.len());
+                } else if is(&tag, "</tr") || is(&tag, "</table") {
+                    in_row = false;
+                    out.push('\n');
+                }
+            } else if is(&tag, "<tr") {
+                (cell, in_row, cells) = (None, true, 0);
+                out.push('\n');
+            } else if ["<p", "<div", "<br", "<h1", "<h2", "<h3", "<h4", "<li", "</p", "</div", "</h1", "</h2", "</h3"].iter().any(|t| tag.starts_with(t)) {
                 out.push('\n');
             }
             i = end;
         } else {
             let next = html[i..].find('<').map(|e| i + e).unwrap_or(b.len());
-            out.push_str(&unescape(&html[i..next]));
+            // The spaces that lay out the source between two cells aren't text.
+            if !(in_row && cell.is_none() && html[i..next].trim().is_empty()) {
+                out.push_str(&unescape(&html[i..next]));
+            }
             i = next;
         }
     }
@@ -435,6 +460,17 @@ fn text_of(html: &str) -> String {
         blank = 0;
     }
     s
+}
+
+/// A table cell's text on one line, so its row reads as one; a long one (a page laid out
+/// with a table) keeps its paragraphs.
+fn join_cell(out: &mut String, start: usize) {
+    let lines: Vec<&str> = out[start..].lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if lines.len() <= 1 || out[start..].chars().count() <= 300 {
+        let one = lines.join(" ");
+        out.truncate(start);
+        out.push_str(&one);
+    }
 }
 
 fn unescape(s: &str) -> String {
@@ -1247,6 +1283,14 @@ fn write_pdf(ctx: &Ctx, id: &str, b: &Book, dest: &Path) -> Result<(), FileError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_cells_stay_apart() {
+        let t = text_of("<p>Sus</p><table>\n <tr>\n  <th>Nume</th>\n  <th><p>Pre\u{21b}</p></th>\n </tr>\n <tr><td>Mere</td><td></td><td>3</td></tr></table><p>Jos</p>");
+        assert_eq!(t.replace("\r\n\r\n", "\r\n"), "Sus\r\nNume\tPre\u{21b}\r\nMere\t\t3\r\nJos");
+        let long = format!("<table><tr><td><p>{}</p><p>doi</p></td></tr></table>", "a ".repeat(200));
+        assert!(text_of(&long).contains("\ndoi"));
+    }
 
     #[test]
     fn tidy() {

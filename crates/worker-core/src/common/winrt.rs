@@ -98,6 +98,11 @@ pub fn decode_image_max(path: &Path, index: u32, max_megapixels: u32) -> Result<
     Ok((w, h, v))
 }
 
+/// The file was read, yet Windows found no PDF it could open in it: a damaged file.
+fn unreadable_pdf(e: FileError) -> FileError {
+    if e.code == codes::ENGINE_FAILED { FileError { code: codes::CORRUPT_FILE.into(), ..e } } else { e }
+}
+
 pub struct Pdf {
     doc: PdfDocument,
 }
@@ -114,7 +119,7 @@ impl Pdf {
             if e.code().0 as u32 == 0x8007052B {
                 FileError::new(if password.is_some() { codes::WRONG_PASSWORD } else { codes::PASSWORD_REQUIRED })
             } else {
-                win_err(e)
+                unreadable_pdf(win_err(e))
             }
         })?;
         Ok(Pdf { doc })
@@ -130,7 +135,7 @@ impl Pdf {
         writer.StoreAsync().and_then(|o| o.join()).map_err(win_err)?;
         writer.DetachStream().map_err(win_err)?;
         mem.Seek(0).map_err(win_err)?;
-        let doc = PdfDocument::LoadFromStreamAsync(&mem).and_then(|o| o.join()).map_err(win_err)?;
+        let doc = PdfDocument::LoadFromStreamAsync(&mem).and_then(|o| o.join()).map_err(|e| unreadable_pdf(win_err(e)))?;
         Ok(Pdf { doc })
     }
 
@@ -316,7 +321,8 @@ pub fn ocr_image(data: &[u8], lang: Option<&str>) -> Result<Vec<Vec<OcrWord>>, F
         Some(l) => OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(l)).map_err(win_err)?),
         None => OcrEngine::TryCreateFromUserProfileLanguages(),
     }
-    .map_err(win_err)?;
+    // No error code: Windows has no reader for the language (one removed since it was chosen).
+    .map_err(|e| if e.code().is_ok() { FileError::new("no_ocr_language") } else { win_err(e) })?;
     let mem = InMemoryRandomAccessStream::new().map_err(win_err)?;
     let writer = DataWriter::CreateDataWriter(&mem).map_err(win_err)?;
     writer.WriteBytes(data).map_err(win_err)?;

@@ -176,15 +176,40 @@ fn contents(text: &str, path: &Path, split: &str) -> Vec<String> {
         let card = text.trim().replace('\n', "\r\n");
         return if card.is_empty() { vec![] } else { vec![card] };
     }
-    if ext == "csv" || split == "lines" {
-        return text
-            .lines()
-            .map(|l| if ext == "csv" { first_cell(l) } else { l.trim().to_string() })
-            .filter(|l| !l.is_empty())
-            .collect();
+    if ext == "csv" {
+        return csv_rows(&text).into_iter().map(first_cell).filter(|l| !l.is_empty()).collect();
+    }
+    if split == "lines" {
+        return text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
     }
     let whole = text.trim().to_string();
     if whole.is_empty() { vec![] } else { vec![whole] }
+}
+
+/// The rows of a CSV: a line break inside a quoted cell doesn't end the row. A quote that
+/// is never closed is an ordinary character, and its row ends with its line.
+fn csv_rows(text: &str) -> Vec<&str> {
+    let b = text.as_bytes();
+    let mut rows = Vec::new();
+    let mut start = 0;
+    while start < b.len() {
+        let line_end = text[start..].find('\n').map_or(b.len(), |e| start + e);
+        let (mut i, mut cell_start, mut quoted) = (start, true, false);
+        while i < b.len() && (quoted || b[i] != b'\n') {
+            match b[i] {
+                b'"' if quoted && b.get(i + 1) == Some(&b'"') => i += 1,
+                b'"' if quoted => quoted = false,
+                b'"' if cell_start => quoted = true,
+                _ => {}
+            }
+            cell_start = !quoted && matches!(b[i], b',' | b';' | b'\t');
+            i += 1;
+        }
+        let end = if quoted { line_end } else { i };
+        rows.push(&text[start..end]);
+        start = end + 1;
+    }
+    rows
 }
 
 fn first_cell(line: &str) -> String {
@@ -589,6 +614,9 @@ mod tests {
         let p = Path::new("a.txt");
         assert_eq!(contents("  one\n\ntwo \r\n", p, "lines"), vec!["one", "two"]);
         assert_eq!(contents("  one\ntwo ", p, "whole"), vec!["one\ntwo"]);
+        // A line break inside quotes stays in the cell; an unclosed quote ends with its line.
+        assert_eq!(contents("\"Str. 1\nCluj\",x\r\nb,\"n\n\"\"o\"\nc\n", Path::new("l.csv"), "whole"), vec!["Str. 1\nCluj", "b", "c"]);
+        assert_eq!(contents("\"a\nb\nTV 32\",x\n5\" x,\"\nd\n", Path::new("l.csv"), "whole"), vec!["a\nb\nTV 32", "5\" x", "d"]);
         assert_eq!(contents("\"a, b\",x\nc;d\n", Path::new("l.csv"), "whole"), vec!["a, b", "c"]);
         assert_eq!(contents("BEGIN:VCARD\nFN:Ana\nEND:VCARD\n", Path::new("c.vcf"), "lines"), vec!["BEGIN:VCARD\r\nFN:Ana\r\nEND:VCARD"]);
         assert_eq!(name_of("https://www.mqkit.com/ro/x?y=1", 1), "mqkit.com-ro-x-y-1");

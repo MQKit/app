@@ -15,6 +15,8 @@ enum Cell {
     Empty,
     Text(String),
     Number(f64),
+    /// A whole number longer than a spreadsheet keeps (JSON ids), as it was written.
+    Long(String),
     Bool(bool),
     /// A date and/or time from a workbook: written as ISO text ("2026-03-31 14:30") in
     /// CSV, JSON and XML, and as a real date in Excel (it was the serial number 46112).
@@ -74,7 +76,7 @@ impl Cell {
     fn text(&self) -> String {
         match self {
             Cell::Empty => String::new(),
-            Cell::Text(s) => s.clone(),
+            Cell::Text(s) | Cell::Long(s) => s.clone(),
             Cell::Number(n) => fmt_num(*n),
             Cell::Bool(b) => b.to_string(),
             Cell::Date(w) => w.text(),
@@ -320,6 +322,16 @@ fn guess(v: &str, decimal_comma: bool) -> Cell {
     if t.len() > 1 && t.starts_with('0') && !t.starts_with("0.") && !t.starts_with("0,") {
         return Cell::Text(v.to_string());
     }
+    // Phone numbers (+40721234567), and codes like 1E5; 1.5E-7 or 2E-05 is a measurement.
+    let code = t.to_ascii_lowercase().split_once('e').is_some_and(|(a, b)| !a.contains(['.', ',']) && !b.starts_with(['-', '+']));
+    if t.starts_with('+') || code {
+        return Cell::Text(v.to_string());
+    }
+    // 1.234 in a file with decimal commas: a thousand or 1.2? It stays as written.
+    let groups = t.trim_start_matches('-').split('.').collect::<Vec<_>>();
+    if decimal_comma && groups.len() > 1 && (1..=3).contains(&groups[0].len()) && groups[1..].iter().all(|g| g.len() == 3) {
+        return Cell::Text(v.to_string());
+    }
     // More digits than a number keeps (card numbers, long IDs): 12345678901234567890
     // would become 12345678901234567000.
     if t.chars().filter(char::is_ascii_digit).count() > 15 {
@@ -337,12 +349,15 @@ fn read_json(path: &Path) -> Result<Vec<Sheet>, FileError> {
     let v: Value = serde_json::from_slice(raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw)).map_err(bad)?;
     let items = match &v {
         Value::Array(a) => a.clone(),
-        Value::Object(o) => o.values().find_map(|x| x.as_array().cloned()).unwrap_or_default(),
+        // The list inside ({"items": [...]}), else the object itself as the only row.
+        Value::Object(o) if !o.is_empty() => o.values().find_map(|x| x.as_array().filter(|a| o.len() == 1 || a.iter().any(|v| v.is_object() || v.is_array())).cloned()).unwrap_or_else(|| vec![v.clone()]),
         _ => vec![],
     };
     let cell = |x: &Value| match x {
         Value::Null => Cell::Empty,
         Value::Bool(b) => Cell::Bool(*b),
+        // Whole numbers past 2^53 lose their last digits as a spreadsheet number.
+        Value::Number(n) if !n.is_f64() && n.as_i64().is_none_or(|i| i.unsigned_abs() > 1 << 53) => Cell::Long(n.to_string()),
         Value::Number(n) => Cell::Number(n.as_f64().unwrap_or(0.0)),
         Value::String(s) => Cell::Text(s.clone()),
         other => Cell::Text(other.to_string()),
@@ -386,9 +401,16 @@ fn write_xlsx(sheets: &[Sheet], header: bool) -> Result<Vec<u8>, FileError> {
     for s in sheets {
         let ws = wb.add_worksheet();
         // Excel: at most 31 characters, none of []:*?/\, unique.
-        let mut name: String = s.name.chars().map(|c| if "[]:*?/\\".contains(c) { '_' } else { c }).take(31).collect();
-        if name.trim().is_empty() || used.iter().any(|u| u.eq_ignore_ascii_case(&name)) {
-            name = format!("Foaia {}", used.len() + 1);
+        let mut name: String = s.name.chars().map(|c| if "[]:*?/\\".contains(c) { '_' } else { c }).collect();
+        // Nor an apostrophe at either end.
+        name = name.trim_matches(|c: char| c == '\'' || c.is_whitespace()).chars().take(31).collect::<String>().trim_end_matches('\'').to_string();
+        let taken = |n: &str| used.iter().any(|u| u.to_lowercase() == n.to_lowercase());
+        let base = if name.is_empty() { "Sheet".to_string() } else { name.clone() };
+        let mut n = if name.is_empty() { used.len() + 1 } else { 2 };
+        while name.is_empty() || taken(&name) {
+            let end = format!(" {n}");
+            name = base.chars().take(31 - end.len()).collect::<String>() + &end;
+            n += 1;
         }
         used.push(name.clone());
         ws.set_name(&name).map_err(bad)?;
@@ -397,8 +419,8 @@ fn write_xlsx(sheets: &[Sheet], header: bool) -> Result<Vec<u8>, FileError> {
                 let (r, c) = (r as u32, c as u16);
                 let res = match cell {
                     Cell::Empty => Ok(&mut *ws),
-                    Cell::Text(t) if header && r == 0 => ws.write_string_with_format(r, c, t, &bold),
-                    Cell::Text(t) => ws.write_string(r, c, t),
+                    Cell::Text(t) | Cell::Long(t) if header && r == 0 => ws.write_string_with_format(r, c, t, &bold),
+                    Cell::Text(t) | Cell::Long(t) => ws.write_string(r, c, t),
                     Cell::Number(n) => ws.write_number(r, c, *n),
                     Cell::Bool(b) => ws.write_boolean(r, c, *b),
                     Cell::Date(w) => {
@@ -478,6 +500,7 @@ fn cell_json(c: &Cell) -> Value {
     match c {
         Cell::Empty => Value::Null,
         Cell::Text(s) => json!(s),
+        Cell::Long(s) => s.parse::<i64>().map(|n| json!(n)).or_else(|_| s.parse::<u64>().map(|n| json!(n))).unwrap_or_else(|_| json!(s)),
         Cell::Number(n) if n.fract() == 0.0 && n.abs() < 9e15 => json!(*n as i64),
         Cell::Number(n) => json!(n),
         Cell::Bool(b) => json!(b),
@@ -547,6 +570,13 @@ mod tests {
         assert!(matches!(guess("12345678901234567890", false), Cell::Text(_)));
         assert!(matches!(guess("123456789012345", false), Cell::Number(_)));
         assert!(matches!(guess("12,5", true), Cell::Number(n) if n == 12.5));
+        for code in ["+40721234567", "1E5", "00123"] {
+            assert!(matches!(guess(code, false), Cell::Text(s) if s == code));
+        }
+        assert!(matches!(guess("1.234", true), Cell::Text(_)));
+        assert!(matches!(guess("3.5", true), Cell::Number(n) if n == 3.5));
+        assert!(matches!(guess("1.234", false), Cell::Number(_)));
+        assert!(matches!(guess("1.5E-7", false), Cell::Number(_)) && matches!(guess("-12", false), Cell::Number(_)));
         assert_eq!(duration(1.1041666666666667), "26:30:00");
         let d = calamine::ExcelDateTime::new(46112.604166666664, calamine::ExcelDateTimeType::DateTime, false);
         assert_eq!(When::from_excel(&d).unwrap().text(), "2026-03-31 14:30");
